@@ -61,14 +61,6 @@ import com.slowpixels.compactcast.Cast
 import com.slowpixels.compactcast.P
 import com.slowpixels.compactcast.S
 import com.slowpixels.compactcast.Words
-import com.slowpixels.compactcast.edit.CloudTranscribe
-import com.slowpixels.compactcast.edit.Gemini
-import com.slowpixels.compactcast.edit.WorkService
-import com.slowpixels.compactcast.feeds.Connection
-import com.slowpixels.compactcast.model.Clock
-import com.slowpixels.compactcast.model.Problems
-import com.slowpixels.compactcast.model.SetupQr
-import com.thelightphone.sdk.LightQrCodeScanner
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightIcons
@@ -86,10 +78,6 @@ import kotlinx.coroutines.withContext
 
 private fun secondsText(n: Int) = Words.many(P.settings_seconds, n, Words.number(n))
 private fun refreshLabel(h: Int) = Words.many(P.settings_every_hours, h, Words.number(h))
-private fun newShowLabel(mode: String) = Words.of(when (mode) {
-    "chapters" -> S.settings_mode_chapters_only; "transcript" -> S.settings_mode_transcript_only; "asIs" -> S.settings_mode_as_is
-    else -> S.settings_mode_ai_edits
-})
 private val feedOrders: List<Pair<String, Int>> get() = listOf("newest" to S.settings_order_newest, "oldest" to S.settings_order_oldest,
     "shortest" to S.settings_order_shortest, "show" to S.settings_order_show)
 
@@ -98,7 +86,7 @@ fun applyPage(light: Boolean) = if (light) LightThemeController.setLightTheme() 
 
 /**
  * Settings, as the Kompakt has it: a short list of one-line rows, each opening its own screen, and search at the top.
- * Playback, My Feed, Display, Clean listening, AI editing, About.
+ * Playback, My Feed, Display, About.
  */
 class SettingsScreen(sealed: SealedLightActivity) : Page(sealed) {
     @Composable
@@ -116,15 +104,6 @@ class SettingsScreen(sealed: SealedLightActivity) : Page(sealed) {
             Dotted()
             Item(Words.of(S.settings_display), detail = Words.of(if (settings.lightPage) S.light_page_light else S.light_page_dark), leading = Glyph.DISPLAY, chevron = true) { open { DisplayScreen(it) } }
             Dotted()
-            Item(Words.of(S.settings_clean_listening), detail = Words.of(when { settings.cleanListening -> S.common_on; settings.hideExplicit -> S.settings_clean_explicit_hidden; else -> S.common_off }), leading = Glyph.CLEAN, chevron = true) {
-                open { CleanListeningScreen(it) }
-            }
-            Dotted()
-            val ready = WorkService.aiReady() && settings.transcriptionReady
-            Item(Words.of(S.settings_ai_editing), detail = Words.of(when { !ready -> S.settings_ai_not_set_up; settings.autoSkip -> S.common_on; else -> S.settings_ai_paused }), leading = Glyph.AI, chevron = true) {
-                open { AiEditingScreen(it) }
-            }
-            Dotted()
             Item(Words.of(S.settings_about), detail = "CompactCast ${Cast.VERSION}", leading = Glyph.ABOUT, chevron = true) { open { AboutScreen(it) } }
         }
     }
@@ -132,8 +111,8 @@ class SettingsScreen(sealed: SealedLightActivity) : Page(sealed) {
 
 private fun feedSummary(): String {
     val s = Cast.settings.v
-    return listOf(Words.of(feedOrders.firstOrNull { it.first == s.feedSort }?.second ?: S.settings_order_newest),
-        if (s.wifiOnly) Words.of(S.settings_wifi_only) else null).filterNotNull().joinToString(" · ")
+    return listOfNotNull(Words.of(feedOrders.firstOrNull { it.first == s.feedSort }?.second ?: S.settings_order_newest),
+        if (s.wifiOnly) Words.of(S.settings_wifi_only) else null, if (s.hideExplicit) Words.of(S.light_explicit_hidden) else null).joinToString(" · ")
 }
 
 /** Picking one of several (speed, skip lengths, order…): the one in use underlined; a choice goes back. */
@@ -150,8 +129,7 @@ class PickScreen(sealed: SealedLightActivity, private val which: String) : Page(
             "order" -> S.settings_order
             "perShow" -> S.settings_per_show
             "newEpisodes" -> S.home_show_new_episodes
-            "refresh" -> S.settings_check_new
-            else -> S.settings_new_shows
+            else -> S.settings_check_new
         }), back = { goBack() })
         Hairline()
         Rows(rowsPlace) {
@@ -168,19 +146,18 @@ class PickScreen(sealed: SealedLightActivity, private val which: String) : Page(
                 "perShow" -> for (n in listOf(1, 2, 3, 5, 10, -1)) Choice(if (n < 0) Words.of(S.settings_per_show_all) else "$n", settings.feedLimit == n) { s.update { it.copy(feedLimit = n) }; done() }
                 "newEpisodes" -> {
                     Note(Words.of(S.settings_new_episodes_note), lighten = true)
-                    for ((v, detail) in listOf("autoEdit" to S.home_new_auto_edit, "ask" to S.home_new_ask_detail, "ignore" to S.home_new_ignore_detail))
+                    for ((v, detail) in listOf("auto" to S.home_new_auto_as_is, "ask" to S.home_new_ask_detail, "ignore" to S.home_new_ignore_detail))
                         Choice(policyLabel(v), settings.newEpisodes == v, Words.of(detail)) {
                             s.update { it.copy(newEpisodes = v) }
                             Cast.lib.setNewEpisodesForAll(v)
                             done()
                         }
                 }
-                "refresh" -> for (h in listOf(1, 2, 4, 8, 12, 24)) Choice(refreshLabel(h), settings.refreshHours == h) {
+                else -> for (h in listOf(1, 2, 4, 8, 12, 24)) Choice(refreshLabel(h), settings.refreshHours == h) {
                     s.update { it.copy(refreshHours = h) }
                     Cast.context?.let { com.slowpixels.compactcast.Jobs.scheduleRefresh(it) }
                     done()
                 }
-                else -> for (v in listOf("edit", "chapters", "transcript", "asIs")) Choice(newShowLabel(v), settings.newShowMode == v) { s.update { it.copy(newShowMode = v) }; done() }
             }
         }
     }
@@ -221,6 +198,7 @@ class FeedSettingsScreen(sealed: SealedLightActivity) : Page(sealed) {
             Item(Words.of(S.home_show_new_episodes), policyLabel(settings.newEpisodes)) { open { PickScreen(it, "newEpisodes") } }
             Item(Words.of(S.settings_check_new), refreshLabel(settings.refreshHours)) { open { PickScreen(it, "refresh") } }
             Toggle(Words.of(S.settings_wifi_only), settings.wifiOnly, Words.of(S.settings_wifi_only_detail)) { on -> Cast.settings.update { it.copy(wifiOnly = on) } }
+            Toggle(Words.of(S.settings_hide_explicit), settings.hideExplicit, Words.of(S.settings_hide_explicit_detail)) { on -> Cast.settings.update { it.copy(hideExplicit = on) } }
         }
     }
 }
@@ -799,218 +777,10 @@ private fun DrawScope.drawPillBar(left: Float, top: Float, width: Float, height:
     drawRoundRect(color, Offset(left, top), Size(width, height), CornerRadius(r, r))
 }
 
-class CleanListeningScreen(sealed: SealedLightActivity) : Page(sealed) {
-    @Composable
-    override fun ColumnScope.Body() {
-        val settings by Cast.settings.values.collectAsState()
-        BackBar(Words.of(S.settings_clean_listening), back = { goBack() })
-        Hairline()
-        Rows(rowsPlace) {
-            Toggle(Words.of(S.settings_hide_explicit), settings.hideExplicit, Words.of(S.settings_hide_explicit_detail)) { on -> Cast.settings.update { it.copy(hideExplicit = on) } }
-            Toggle(Words.of(S.settings_clean_listening), settings.cleanListening, Words.of(S.settings_clean_detail)) { on -> Actions.setCleanListening(on) }
-            Toggle(Words.of(S.settings_gods_name), settings.muteGodsName, Words.of(S.settings_gods_name_detail), enabled = settings.cleanListening) { on ->
-                Cast.settings.update { it.copy(muteGodsName = on) }
-                Cast.player.ui.value.episodeId?.let { Cast.player.refreshSkips(it) }
-            }
-            Toggle(Words.of(S.settings_skip_sexual), settings.skipSexual, Words.of(S.settings_skip_sexual_detail), enabled = settings.cleanListening) { on ->
-                Cast.settings.update { it.copy(skipSexual = on) }
-                Cast.player.ui.value.episodeId?.let { Cast.player.refreshSkips(it) }
-            }
-            Toggle(Words.of(S.settings_content_summary), settings.contentNotice, Words.of(S.settings_content_summary_detail)) { on -> Cast.settings.update { it.copy(contentNotice = on) } }
-            Toggle(Words.of(S.settings_notice_autoplay), settings.noticeAutoplay, Words.of(S.settings_notice_autoplay_detail), enabled = settings.contentNotice) { on ->
-                Cast.settings.update { it.copy(noticeAutoplay = on) }
-            }
-        }
-    }
-}
-
-/**
- * AI editing: the easy way (scan the setup code from slowpixels.com/setup), the editor (Gemini, a free key) and
- * transcription (Groq, a free key), whether cuts are skipped, how new shows start, and your instructions. On the Light
- * Phone there's no ChatGPT sign-in and no on-phone transcription (both need what Light's build refuses).
- */
-class AiEditingScreen(sealed: SealedLightActivity) : Page(sealed) {
-    @Composable
-    override fun ColumnScope.Body() {
-        val settings by Cast.settings.values.collectAsState()
-        val ready = WorkService.aiReady() && settings.transcriptionReady
-        BackBar(Words.of(S.settings_ai_editing), back = { goBack() })
-        Hairline()
-        Rows(rowsPlace) {
-            if (!ready) Note(Words.of(S.light_ai_intro), lighten = true)
-            Item(Words.of(S.settings_scan_setup_qr), detail = Words.of(S.settings_scan_setup_qr_value)) { open { ScanSetupScreen(it) } }
-            Item(Words.of(S.light_gemini_editor), if (settings.geminiKey.isBlank()) Words.of(S.settings_no_key_yet) else hidden(settings.geminiKey)) { open { KeyScreen(it, "gemini") } }
-            Item(Words.of(S.light_groq_transcription), if (settings.groqKey.isBlank()) Words.of(S.settings_no_key_yet) else hidden(settings.groqKey)) { open { KeyScreen(it, "groq") } }
-            Gap()
-            Toggle(Words.of(S.settings_skip_cuts), settings.autoSkip, Words.of(S.settings_skip_cuts_detail), enabled = ready) { on ->
-                Cast.settings.update { it.copy(autoSkip = on) }
-                Cast.player.ui.value.episodeId?.let { Cast.player.refreshSkips(it) }
-            }
-            Item(Words.of(S.settings_new_shows), newShowLabel(settings.newShowMode)) { open { PickScreen(it, "newShows") } }
-            val n = settings.globalInstructions.trim().length
-            Item(Words.of(S.settings_your_instructions), if (n == 0) Words.of(S.settings_none_yet) else Words.many(P.home_characters, n, Words.number(n))) {
-                editInstructions(null)
-            }
-        }
-    }
-}
-
-/**
- * Before anything goes to an AI service, CompactCast asks (the iPhone's question, Dec 4): what goes, to whom, with the
- * listener's own key. Asked once a service; nothing is checked or kept before the yes.
- */
-object Consent {
-    private fun name(service: String) = if (service == "groq") "Groq" else "Gemini"
-
-    fun ask(page: Page, services: List<String>, then: () -> Unit) {
-        val missing = services.distinct().filter { it !in Cast.settings.v.aiAllowed }
-        if (missing.isEmpty()) return then()
-        val title = if (missing.size == 1) Words.of(S.settings_ai_ask_title, name(missing[0]))
-            else Words.of(S.settings_ai_ask_title_two, name(missing[0]), name(missing[1]))
-        val detail = missing.joinToString("\n\n") { s ->
-            if (s == "groq") Words.of(S.settings_ai_ask_groq, name(s)) else Words.of(S.settings_ai_ask_editor, name(s))
-        }
-        page.open { AskScreen(it, title, detail, yes = Words.of(S.settings_background_allow), no = Words.of(S.settings_ai_ask_not_now), onYes = {
-            Cast.settings.update { v -> v.copy(aiAllowed = v.aiAllowed + missing) }
-            then()
-        }) }
-    }
-}
-
-/** Checks a key with its service, then keeps it; says what came of it. */
-private fun checkAndSave(service: String, key: String, after: () -> Unit = {}) {
-    val k = key.filterNot { it.isWhitespace() }
-    if (k.length <= 10) return
-    Feedback.show(Words.of(S.settings_key_checking), 30)
-    Cast.scope.launch {
-        val r = withContext(Dispatchers.IO) {
-            runCatching { if (service == "groq") CloudTranscribe.checkKey(k) else { Gemini.loadModels(k); Unit } }
-        }
-        r.onSuccess {
-            Cast.settings.update { if (service == "groq") it.copy(groqKey = k, transcriber = "groq") else it.copy(geminiKey = k, editor = "gemini") }
-            Feedback.show(Words.of(S.settings_key_saved, if (service == "groq") "Groq" else "Gemini"))
-            WorkService.kick()
-            after()
-        }.onFailure {
-            android.util.Log.w("CompactCast", "Refused ${service} key: ${keyPrint(k)}")
-            Problems.note("${if (service == "groq") "Groq" else "Gemini"} key check", it)
-            Feedback.show(it.message ?: Words.of(if (service == "groq") S.work_groq_bad_key else S.settings_gemini_key_refused), 8)
-        }
-    }
-}
-
-/**
- * A key that can't be right, told apart by how each service's keys begin, before it's sent anywhere or asked about:
- * nothing typed, or the other service's key in this box. Null when it may be right.
- */
-internal fun keyProblem(service: String, typed: String): Int? {
-    val k = typed.filterNot { it.isWhitespace() }
-    return when {
-        k.length <= 10 -> S.light_key_empty
-        service != "groq" && k.startsWith("gsk_") -> S.light_key_is_groq
-        service == "groq" && (k.startsWith("AQ.") || k.startsWith("AIza")) -> S.light_key_is_gemini
-        else -> null
-    }
-}
-
-/**
- * What can be said of a key without giving it away: its length, its kind, any characters a key never has, and the
- * first eight letters of its SHA-256, which `shasum -a 256` on a Mac gives for the same key, so a key mangled on its
- * way in can be told from one the service doesn't know.
- */
-private fun keyPrint(k: String): String {
-    val kind = when { k.startsWith("AQ.") -> "AQ." ; k.startsWith("AIza") -> "AIza"; k.startsWith("gsk_") -> "gsk_"; else -> "other" }
-    val odd = k.count { !(it.isLetterOrDigit() && it.code < 128) && it !in "._-" }
-    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(k.toByteArray()).joinToString("") { "%02x".format(it) }.take(8)
-    return "${k.length} characters, starts $kind, $odd unusual, fingerprint $hash"
-}
-
-/** One service's key: how to get one (the Kompakt's steps), the key itself as a field, and Remove. */
-class KeyScreen(sealed: SealedLightActivity, private val service: String) : Page(sealed) {
-    @Composable
-    override fun ColumnScope.Body() {
-        val settings by Cast.settings.values.collectAsState()
-        val groq = service == "groq"
-        val key = if (groq) settings.groqKey else settings.geminiKey
-        BackBar(Words.of(if (groq) S.settings_groq_key else S.settings_gemini_key), back = { goBack() })
-        Hairline()
-        Rows(rowsPlace) {
-            Field(if (key.isBlank()) "" else hidden(key), Words.of(if (key.isBlank()) S.light_key_tap_to_type else S.settings_key_saved_ends, key.takeLast(4))) {
-                type(Words.of(if (groq) S.settings_groq_key else S.settings_gemini_key), "", Words.of(S.common_save)) { typed ->
-                    val wrong = keyProblem(service, typed)
-                    if (wrong != null) Feedback.show(Words.of(wrong), 8)
-                    else Consent.ask(this@KeyScreen, listOf(service)) { checkAndSave(service, typed) }
-                }
-            }
-            Item(Words.of(S.settings_scan_setup_qr), detail = Words.of(S.settings_scan_setup_qr_value)) { open { ScanSetupScreen(it) } }
-            Heading(Words.of(S.settings_key_getting))
-            if (groq) {
-                Note(Words.of(S.settings_groq_steps_intro)); Note(Words.of(S.settings_groq_no_card)); Note(Words.of(S.settings_key_steps_online))
-                Note(Words.of(S.settings_groq_step1)); Note(Words.of(S.settings_groq_step2)); Note(Words.of(S.settings_groq_step3))
-                Note(Words.of(S.settings_groq_daily), lighten = true); Note(Words.of(S.settings_groq_waits), lighten = true)
-            } else {
-                Note(Words.of(S.settings_gemini_steps_intro)); Note(Words.of(S.settings_gemini_steps_free)); Note(Words.of(S.settings_key_steps_online))
-                Note(Words.of(S.settings_gemini_step1)); Note(Words.of(S.settings_gemini_step2)); Note(Words.of(S.settings_gemini_no_card))
-                Note(Words.of(S.settings_gemini_step3)); Note(Words.of(S.settings_gemini_daily_limit), lighten = true)
-                Note(Words.of(S.settings_gemini_privacy), lighten = true)
-            }
-            if (key.isNotBlank()) {
-                Gap()
-                Item(Words.of(S.settings_key_remove)) { Cast.settings.update { if (groq) it.copy(groqKey = "") else it.copy(geminiKey = "") } }
-            }
-        }
-    }
-}
-
-/**
- * Scan setup code: slowpixels.com/setup draws both keys as a QR code on a computer's screen (nothing sent anywhere),
- * read here with the kit's own scanner. The question comes first, then each key is checked before it's kept.
- */
-class ScanSetupScreen(sealed: SealedLightActivity) : Page(sealed) {
-    private var done = false
-
-    @Composable
-    override fun ColumnScope.Body() {
-        var scanKey by remember { mutableIntStateOf(0) }
-        var retryAt by remember { mutableIntStateOf(0) }
-        LaunchedEffect(retryAt) {
-            if (retryAt == 0) return@LaunchedEffect
-            delay(1_500)
-            if (!done) scanKey++
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            key(scanKey) {
-                LightQrCodeScanner(
-                    onScanned = { text ->
-                        if (done) return@LightQrCodeScanner
-                        val keys = SetupQr.parse(text)
-                        if (keys == null) {
-                            Feedback.show(Words.of(S.settings_scan_not_ours))
-                            retryAt++
-                            return@LightQrCodeScanner
-                        }
-                        done = true
-                        goBack()
-                        val services = listOfNotNull(keys.gemini?.let { "gemini" }, keys.groq?.let { "groq" })
-                        Consent.ask(this@ScanSetupScreen, services) {
-                            keys.gemini?.let { checkAndSave("gemini", it) }
-                            keys.groq?.let { checkAndSave("groq", it) }
-                        }
-                    },
-                    onBack = { goBack() },
-                    title = Words.of(S.settings_scan_setup_qr),
-                    modifier = Modifier.background(LightThemeTokens.colors.background),
-                )
-            }
-        }
-    }
-}
-
-/** About: the version, your shows saved as OPML, time saved, and who made it. */
+/** About: the version, your shows saved as OPML, and who made it. */
 class AboutScreen(sealed: SealedLightActivity) : Page(sealed) {
     @Composable
     override fun ColumnScope.Body() {
-        val settings by Cast.settings.values.collectAsState()
         val data by Cast.lib.state.collectAsState()
         BackBar(Words.of(S.settings_about), back = { goBack() })
         Hairline()
@@ -1023,9 +793,6 @@ class AboutScreen(sealed: SealedLightActivity) : Page(sealed) {
             Dotted()
             Item(Words.of(S.light_privacy_title)) { open { PrivacyScreen(it) } }
             Dotted()
-            if (settings.timeSaved >= 60 || settings.wordsMuted > 0) Fact(Words.of(S.settings_time_saved),
-                listOfNotNull(if (settings.timeSaved >= 60) Clock.minutes(settings.timeSaved) else null,
-                    if (settings.wordsMuted > 0) Words.many(P.home_swear_words_muted, settings.wordsMuted, Words.number(settings.wordsMuted)) else null).joinToString(" · "))
             Fact(Words.of(S.settings_made_by), Words.of(S.settings_made_by_value))
             Note(Words.of(S.light_about_credits), lighten = true)
         }
@@ -1044,10 +811,6 @@ class PrivacyScreen(sealed: SealedLightActivity) : Page(sealed) {
             Note(Words.of(S.light_privacy_apple))
             Dotted()
             Note(Words.of(S.light_privacy_feeds))
-            Dotted()
-            Note(Words.of(S.light_privacy_ai))
-            Dotted()
-            Note(Words.of(S.light_privacy_camera))
         }
     }
 }
@@ -1066,8 +829,6 @@ class SettingsSearchScreen(sealed: SealedLightActivity) : Page(sealed) {
         val play = Words.of(S.settings_playback)
         val feed = Words.of(S.settings_tab_my_feed)
         val display = Words.of(S.settings_display)
-        val clean = Words.of(S.settings_clean_listening)
-        val ai = Words.of(S.settings_ai_editing)
         val about = Words.of(S.settings_about)
         return listOf(
             Entry(Words.of(S.settings_speed), play, Words.of(S.search_words_speed)) { open { PickScreen(it, "speed") } },
@@ -1087,19 +848,7 @@ class SettingsSearchScreen(sealed: SealedLightActivity) : Page(sealed) {
             Entry(Words.of(S.settings_art_player), display, Words.of(S.search_words_player_art)) { open { DisplayScreen(it) } },
             Entry(Words.of(S.settings_art_feed), display, Words.of(S.search_words_look_feed)) { open { DisplayScreen(it) } },
             Entry(Words.of(S.settings_art_shows), display, Words.of(S.search_words_look_shows)) { open { DisplayScreen(it) } },
-            Entry(Words.of(S.settings_hide_explicit), clean, Words.of(S.search_words_hide_explicit)) { open { CleanListeningScreen(it) } },
-            Entry(Words.of(S.settings_clean_listening), clean, Words.of(S.search_words_clean_listening)) { open { CleanListeningScreen(it) } },
-            Entry(Words.of(S.settings_gods_name), clean, Words.of(S.search_words_gods_name)) { open { CleanListeningScreen(it) } },
-            Entry(Words.of(S.settings_skip_sexual), clean, Words.of(S.search_words_skip_sexual)) { open { CleanListeningScreen(it) } },
-            Entry(Words.of(S.settings_content_summary), clean, Words.of(S.search_words_content_summary)) { open { CleanListeningScreen(it) } },
-            Entry(Words.of(S.settings_notice_autoplay), clean, Words.of(S.search_words_notice_autoplay)) { open { CleanListeningScreen(it) } },
-            Entry(Words.of(S.settings_ai_editing), ai, Words.of(S.search_words_ai_editing)) { open { AiEditingScreen(it) } },
-            Entry(Words.of(S.settings_scan_setup_qr), ai, Words.of(S.search_words_scan_setup)) { open { ScanSetupScreen(it) } },
-            Entry(Words.of(S.settings_gemini_key), ai, Words.of(S.search_words_gemini_key)) { open { KeyScreen(it, "gemini") } },
-            Entry(Words.of(S.settings_groq_key), ai, Words.of(S.search_words_groq_key)) { open { KeyScreen(it, "groq") } },
-            Entry(Words.of(S.settings_skip_cuts), ai, Words.of(S.search_words_skip_cuts)) { open { AiEditingScreen(it) } },
-            Entry(Words.of(S.settings_new_shows), ai, Words.of(S.search_words_new_shows)) { open { PickScreen(it, "newShows") } },
-            Entry(Words.of(S.settings_your_instructions), ai, Words.of(S.search_words_your_instructions)) { editInstructions(null) },
+            Entry(Words.of(S.settings_hide_explicit), feed, Words.of(S.search_words_hide_explicit)) { open { FeedSettingsScreen(it) } },
             Entry(Words.of(S.settings_version), about, Words.of(S.search_words_version)) { open { AboutScreen(it) } },
             Entry(Words.of(S.settings_export_shows), about, Words.of(S.search_words_export_shows)) { open { AboutScreen(it) } },
             Entry(Words.of(S.light_privacy_title), about, Words.of(S.search_words_light_privacy)) { open { PrivacyScreen(it) } },

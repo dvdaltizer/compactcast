@@ -45,12 +45,10 @@ import com.slowpixels.compactcast.Cast
 import com.slowpixels.compactcast.P
 import com.slowpixels.compactcast.S
 import com.slowpixels.compactcast.Words
-import com.slowpixels.compactcast.edit.WorkService
 import com.slowpixels.compactcast.model.Episode
 import com.slowpixels.compactcast.model.LibraryData
 import com.slowpixels.compactcast.model.Podcast
 import com.slowpixels.compactcast.model.Settings
-import com.slowpixels.compactcast.model.mode
 import com.slowpixels.compactcast.play.PlayerHub
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.SealedLightActivity
@@ -68,13 +66,21 @@ import com.thelightphone.sdk.ui.designVerticalPxToSp
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 
-/** Which of the home lists is showing, for the life of the tool: the Kompakt's tabs, by its numbers (Settings.TAB_NAMES). */
+/** Which of the home lists is showing, for the life of the tool: the Kompakt's tabs, by its numbers ([Home.names]). */
 object Home {
     var list by mutableIntStateOf(0)
+
+    /** The lists by number (the Kompakt's numbers for its tabs). */
+    val names: Map<Int, String> get() = mapOf(
+        0 to Words.of(S.settings_tab_my_feed), 1 to Words.of(S.settings_tab_shows), 2 to Words.of(S.settings_tab_downloads),
+        3 to Words.of(S.settings_tab_playlists), 5 to Words.of(S.settings_tab_new))
+
+    /** The lists to choose from, in order: Playlists once you've made one. */
+    fun lists(hasPlaylists: Boolean): List<Int> = listOf(0, 5, 1, 2) + if (hasPlaylists) listOf(3) else emptyList()
 }
 
 /**
- * Home: one of the Kompakt's lists (My Feed, New, Shows, Downloads, Playlists, Snips), its name at the top. A tap on the
+ * Home: one of the Kompakt's lists (My Feed, New, Shows, Downloads, Playlists), its name at the top. A tap on the
  * name chooses another, as the Kompakt's tabs do; the lists scroll under the finger. Refresh at the top left and Settings
  * at the right, as Light's tools keep their two most used buttons; search and Add at the foot, with the small player.
  */
@@ -95,16 +101,15 @@ class HomeScreen(sealed: SealedLightActivity) : Page(sealed) {
         val hidden by Cast.lib.hiddenShows.collectAsState()
         val settings by Cast.settings.values.collectAsState()
         val checking by Actions.checking.collectAsState()
-        val snips by Cast.snips.all.collectAsState()
-        val lists = Settings.availableTabs(settings.tabOrder, data.playlists.isNotEmpty(), snips.isNotEmpty())
+        val lists = Home.lists(data.playlists.isNotEmpty())
         val tab = Home.list.takeIf { it in lists } ?: 0
-        val names = Settings.TAB_NAMES
+        val names = Home.names
         // Light's own bar. Refresh is greyed while new episodes are being checked for and comes back bright when it's
         // done: nothing spins (David, Dec 8), since LightOS can turn animation off.
         LightTopBar(
             leftButton = LightBarButton.Icon(lightIconPainter(LightIcons.REFRESH, faded = checking), onClick = { Actions.checkForNew() },
                 enabled = !checking, contentDescription = Words.of(if (checking) S.home_checking_new else S.home_check_new)),
-            center = LightTopBarCenter.Text(names[tab].uppercase(), onClick = { open { ListsScreen(it) } }),
+            center = LightTopBarCenter.Text(names.getValue(tab).uppercase(), onClick = { open { ListsScreen(it) } }),
             rightButton = LightBarButton.LightIcon(LightIcons.SETTINGS, onClick = { open { SettingsScreen(it) } }, contentDescription = Words.of(S.common_settings)),
             modifier = Modifier.padding(bottom = 0.25f.gridUnitsAsDp()),
         )
@@ -160,9 +165,6 @@ class HomeScreen(sealed: SealedLightActivity) : Page(sealed) {
                         }
                         Dotted()
                     }
-                }
-                4 -> ScrollList(state) {
-                    items(snips, key = { "s" + it.id }) { s -> SnipRow(s) { open { SnipScreen(it, s.id) } } }
                 }
             }
         }
@@ -248,15 +250,15 @@ private fun ColumnScope.HomePickableList(
             val fresh = remember(data, hidden, settings.feedLimit) { lib.newEpisodes(settings.feedLimit) }
             val inProgressAll = remember(data, hidden) { lib.inProgress() }
             val ready = lib.sortFeed(feed.filter { it.state.isDone }, settings.feedSort)
-            val editing = lib.sortFeed(feed.filter { !it.state.isDone }, settings.feedSort)
+            val downloading = lib.sortFeed(feed.filter { !it.state.isDone }, settings.feedSort)
             val inProgress = inProgressAll.filter { e -> feed.none { it.id == e.id } && fresh.none { it.id == e.id } }
             val freshSorted = lib.sortFeed(fresh, settings.feedSort)
-            val all = if (settings.groupFeed) emptyList() else lib.sortFeed((ready + editing + inProgress + freshSorted).distinctBy { it.id }, settings.feedSort)
-            val shown = if (settings.groupFeed) (ready + editing + inProgress + freshSorted).map { it.id }.distinct() else all.map { it.id }
+            val all = if (settings.groupFeed) emptyList() else lib.sortFeed((ready + downloading + inProgress + freshSorted).distinctBy { it.id }, settings.feedSort)
+            val shown = if (settings.groupFeed) (ready + downloading + inProgress + freshSorted).map { it.id }.distinct() else all.map { it.id }
             ScrollList(state) {
                 if (data.podcasts.none { it.followed } && feed.isEmpty()) item { Welcome(open = open) }
                 else if (feed.isEmpty() && fresh.isEmpty() && inProgress.isEmpty()) item {
-                    Note(if (data.episodes.values.any { it.state.isDone || it.played }) Words.of(S.home_feed_caught_up) else Words.of(S.home_feed_nothing_edited))
+                    Note(Words.of(S.home_feed_caught_up))
                 }
                 fun section(label: String, list: List<Episode>, k: String) {
                     if (list.isEmpty()) return
@@ -265,9 +267,9 @@ private fun ColumnScope.HomePickableList(
                 }
                 if (settings.groupFeed) {
                     section(Words.of(S.home_group_ready), ready, "r")
-                    section(Words.of(S.home_group_editing), editing, "e")
+                    section(Words.of(S.light_group_downloading), downloading, "e")
                     section(Words.of(S.home_group_in_progress), inProgress, "p")
-                    section(Words.of(S.home_group_not_edited), freshSorted, "n")
+                    section(Words.of(S.light_group_not_downloaded), freshSorted, "n")
                 } else {
                     items(all, key = { "a" + it.id }) { EpisodeRow(it, openEpisode, { play(it) }, pickable = true, onPick = onPick) }
                 }
@@ -296,36 +298,23 @@ private fun ColumnScope.HomePickableList(
     }
 }
 
-/** The first thing a new listener sees on My Feed: what CompactCast is, and the two first steps. */
+/** The first thing a new listener sees on My Feed: what CompactCast is, and the first step. */
 @Composable
 private fun Welcome(open: ((SealedLightActivity) -> SimpleLightScreen<Unit>) -> Unit) {
-    val s = Cast.settings.v
     Heading(Words.of(S.home_welcome_title))
     Note(Words.of(S.home_welcome_intro))
     Item(Words.of(S.home_add_podcast)) { open { AddScreen(it) } }
-    Gap()
-    Heading(Words.of(S.home_welcome_ai_title))
-    Note(if (WorkService.aiReady()) Words.of(S.home_welcome_ai_ready) else Words.of(S.home_welcome_ai_needs))
-    if (!WorkService.aiReady() || !s.transcriptionReady) Item(Words.of(S.home_welcome_set_up_ai)) { open { AiEditingScreen(it) } }
 }
 
-/** A show's quiet facts in a list: what's done to it, how new episodes arrive, how many came out lately. */
+/** A show's quiet facts in a list: how new episodes arrive, how many came out lately. */
 fun showSummary(p: com.slowpixels.compactcast.model.Podcast): String {
     val n = Cast.lib.unplayedRecent(p.id)
-    val mode = WorkService.rulesNow(p.rules, p.language).mode
-    return listOf(modeName(mode), policyLabel(p.rules.newEpisodes),
+    return listOf(policyLabel(p.rules.newEpisodes),
         if (n > 0) Words.many(P.home_show_new_count, n, Words.number(n)) else "").filter { it.isNotBlank() }.joinToString(" · ")
 }
 
-fun modeName(mode: String) = when (mode) {
-    "asIs" -> Words.of(S.home_mode_as_is)
-    "chapters" -> Words.of(S.home_mode_chapters)
-    "transcript" -> Words.of(S.home_mode_transcript)
-    else -> Words.of(S.home_mode_ai)
-}
-
 fun policyLabel(p: String) = when (p) {
-    "autoEdit" -> Words.of(S.home_policy_automatic)
+    "auto" -> Words.of(S.home_policy_automatic)
     "ask" -> Words.of(S.home_policy_ask)
     else -> Words.of(S.home_policy_ignore)
 }
@@ -334,7 +323,6 @@ fun policyLabel(p: String) = when (p) {
 @Composable
 private fun ShowTile(p: Podcast, displaySize: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val unread = Cast.lib.unplayedRecent(p.id)
-    val mode = WorkService.rulesNow(p.rules, p.language).mode
     val colors = LightThemeTokens.colors
     val isSmall = displaySize == "small"
     val isLarge = displaySize == "large"
@@ -397,7 +385,7 @@ private fun ShowTile(p: Podcast, displaySize: String, modifier: Modifier = Modif
             }
         }
         if (isLarge) {
-            LightText(modeName(mode), LightTextVariant.Detail, lighten = true, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            LightText(policyLabel(p.rules.newEpisodes), LightTextVariant.Detail, lighten = true, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -408,11 +396,10 @@ class ListsScreen(sealed: SealedLightActivity) : Page(sealed) {
     override fun ColumnScope.Body() {
         val data by Cast.lib.state.collectAsState()
         val hidden by Cast.lib.hiddenShows.collectAsState()
-        val snips by Cast.snips.all.collectAsState()
         val settings by Cast.settings.values.collectAsState()
         val lib = Cast.lib
-        val lists = Settings.availableTabs(settings.tabOrder, data.playlists.isNotEmpty(), snips.isNotEmpty())
-        val counts = remember(data, hidden, snips, settings.feedLimit) {
+        val lists = Home.lists(data.playlists.isNotEmpty())
+        val counts = remember(data, hidden, settings.feedLimit) {
             val feed = lib.myFeed()
             val fresh = lib.newEpisodes(settings.feedLimit)
             val inProgress = lib.inProgress().filter { e -> feed.none { it.id == e.id } && fresh.none { it.id == e.id } }
@@ -423,7 +410,6 @@ class ListsScreen(sealed: SealedLightActivity) : Page(sealed) {
                 1 to lib.shows().size,
                 2 to lib.downloads().size,
                 3 to data.playlists.size,
-                4 to snips.size,
             )
         }
         val colors = LightThemeTokens.colors
@@ -442,8 +428,7 @@ class ListsScreen(sealed: SealedLightActivity) : Page(sealed) {
                     5 -> Glyph.NEW
                     1 -> Glyph.SHOWS
                     2 -> Glyph.DOWNLOADS
-                    3 -> Glyph.PLAYLISTS
-                    else -> Glyph.SNIPS
+                    else -> Glyph.PLAYLISTS
                 }
                 Row(
                     Modifier.fillMaxWidth()
@@ -454,7 +439,7 @@ class ListsScreen(sealed: SealedLightActivity) : Page(sealed) {
                 ) {
                     GlyphIcon(glyph, size = 1.75f.gridUnitsAsDp(), alpha = if (active) 1f else 0.72f)
                     Spacer(Modifier.width(1.0f.gridUnitsAsDp()))
-                    LightText(Settings.TAB_NAMES[t].uppercase(), LightTextVariant.Copy, Modifier.weight(1f), underline = active)
+                    LightText(Home.names.getValue(t).uppercase(), LightTextVariant.Copy, Modifier.weight(1f), underline = active)
                     val n = counts[t] ?: 0
                     if (n > 0) {
                         Box(

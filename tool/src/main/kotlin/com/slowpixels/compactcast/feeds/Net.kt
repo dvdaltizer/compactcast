@@ -125,7 +125,7 @@ object Net {
 class StoppedException : Exception("Stopped")
 
 /**
- * A download, or an upload to Groq, given up part-way because Download on Wi-Fi only is on and Wi-Fi went. Nothing has
+ * A download given up part-way because Download on Wi-Fi only is on and Wi-Fi went. Nothing has
  * failed: the episode goes back to waiting, and starts by itself when Wi-Fi returns. Never shown: the row says so itself.
  */
 class WaitForWifi : Exception("Off Wi-Fi")

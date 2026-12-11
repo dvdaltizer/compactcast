@@ -1,66 +1,39 @@
 package com.slowpixels.compactcast.model
 
-import com.slowpixels.compactcast.S
 import com.slowpixels.compactcast.P
-
+import com.slowpixels.compactcast.S
 import com.slowpixels.compactcast.Words
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 
+/** How one show is played, where that isn't as Settings has it. */
 @Serializable
 data class ShowRules(
-    /** "autoEdit", "ask" or "ignore". */
+    /** What happens when a new episode comes out: "auto" (it's downloaded), "ask" (it waits to be chosen) or "ignore". */
     val newEpisodes: String = "ask",
-    val skipKinds: Set<String> = setOf("ad", "selfPromotion", "themeSong"),
-    val customInstructions: String = "",
-    /** "never", "whenMissing" or "always". */
-    val chapterMode: String = "whenMissing",
+    /** Seconds always skipped at the start of an episode, and at its end. */
     val skipIntroSeconds: Double = 0.0,
     val skipOutroSeconds: Double = 0.0,
+    /** This show's own speed; null follows Settings. */
     val speed: Float? = null,
-    val aiEnabled: Boolean = true,
-    /** With AI on: write chapters (and the summary) but never cut anything. */
-    val chaptersOnly: Boolean = false,
-    /** With AI off: transcribe each episode, and nothing else. It plays as published, with the show's own chapters. */
-    val transcriptOnly: Boolean = false,
     /** Most episodes of this show waiting in My Feed (-1 = no limit); null follows Settings. */
     val feedLimit: Int? = null,
-    /** A Christian show: Bible passages read aloud replace the artwork with their reference and words. */
-    val scripture: Boolean = false,
-    /** Your corrections while listening, which this show's later edits learn from (the newest 20). */
-    val lessons: List<Lesson> = emptyList(),
-    /** Clean listening for this show; null follows the setting in Settings. */
-    val cleanListening: Boolean? = null,
-    /** Christian shows: while scripture is read, the whole player becomes a Bible page (Scripture mode). */
-    val scriptureMode: Boolean = false,
 )
 
-/** How a show is handled: "edit" (AI cuts and chapters), "chapters" (chapters only), "transcript" (transcript only) or "asIs" (just downloaded). */
-val ShowRules.mode get() = if (transcriptOnly) "transcript" else if (!aiEnabled) "asIs" else if (chaptersOnly) "chapters" else "edit"
+/** "auto", "ask" or "ignore" from what was saved: "autoEdit" is 1.0.0's word for "auto". */
+fun newEpisodesChoice(saved: String?): String? = when (saved) {
+    "autoEdit" -> "auto"
+    "auto", "ask", "ignore" -> saved
+    else -> null
+}
 
-fun ShowRules.withMode(mode: String) = copy(aiEnabled = mode == "edit" || mode == "chapters", chaptersOnly = mode == "chapters", transcriptOnly = mode == "transcript")
+/** Asked for and not finished yet: waiting in line, downloading, or waiting to be tried again. Not one that failed for good. */
+val Episode.waitingForWork get() = requested && !state.isDone && state.kind != "failed"
 
-/** Asked for and not finished yet: waiting in line, being worked on, or waiting to be tried again. Not one that failed for good. */
-val Episode.waitingForWork get() = editRequested && !state.isDone && state.kind != "failed"
-
-/** No longer asked for, if its work hadn't finished: what a played episode becomes. Finished work is kept as it is. */
+/** No longer asked for, if its download hadn't finished: what a played episode becomes. A finished one is kept as it is. */
 fun Episode.notAskedFor(): Episode =
-    if (waitingForWork) copy(editRequested = false, requestedAt = null, retryAt = null, editAttempts = 0, state = EditState()) else this
-
-/**
- * Marks a show as a Christian podcast (or clears it), with Scripture mode. Clean listening is left as it is, as on the
- * Kompakt: it never mutes prayer or teaching ("my God is faithful"), only exclamations, so a sermon needs no exception.
- */
-fun ShowRules.withChristian(on: Boolean): ShowRules = copy(scripture = on, scriptureMode = on)
-
-/**
- * Whether an episode needs the AI editor. "Chapters only" with the show's own chapters (and AI chapters not forced)
- * has nothing for it to add, unless it's a Christian show, where the AI finds the scripture.
- */
-fun ShowRules.needsAi(hasShowChapters: Boolean) = (aiEnabled && !(chaptersOnly && hasShowChapters && chapterMode != "always")) || scripture
-
-/** Whether an episode is transcribed: for the AI editor to read, or because the transcript is all that's wanted. */
-fun ShowRules.needsTranscript(hasShowChapters: Boolean) = needsAi(hasShowChapters) || transcriptOnly
+    if (waitingForWork) copy(requested = false, requestedAt = null, retryAt = null, attempts = 0, state = DownloadState()) else this
 
 @Serializable
 data class Podcast(
@@ -76,53 +49,26 @@ data class Podcast(
     val rules: ShowRules = ShowRules(),
     /**
      * Off once you've unsubscribed but kept some of its episodes ([keptAfterUnfollow]): the show stays only so they keep
-     * their name, picture and edit, and goes when they've gone. It's in no list of shows and is never refreshed.
+     * their name and picture, and goes when they've gone. It's in no list of shows and is never refreshed.
      */
     val followed: Boolean = true,
     /** The show marks itself explicit (its feed's itunes:explicit). */
     val explicit: Boolean = false,
 )
 
-/** What the editing pipeline is doing for an episode. */
+/** How an episode's download is doing. */
 @Serializable
-data class EditState(
+data class DownloadState(
     /** "none", "queued", "running", "done" or "failed". */
     val kind: String = "none",
-    val step: String = "",
     val progress: Double = -1.0,
-    val cuts: Int = 0,
-    val chapters: Int = 0,
+    /** Why it failed, as it's shown. */
     val message: String = "",
-    /** Estimated seconds left in the current step, or -1. */
+    /** Estimated seconds left, or -1. */
     val eta: Double = -1.0,
-    /** Seconds the cuts remove from the episode (when done). */
-    val savedSeconds: Double = 0.0,
 ) {
     val isBusy get() = kind == "queued" || kind == "running"
     val isDone get() = kind == "done"
-
-    /**
-     * [step] in the phone's language, to show. The step is saved in library.json in English and compared by its words
-     * ("Downloading", "Transcribing on this phone"…), so it stays as it is; this is what the listener reads.
-     */
-    val stepText: String get() = when (step) {
-        "Downloading" -> Words.of(S.work_step_downloading)
-        "Preparing audio" -> Words.of(S.work_step_preparing_audio)
-        "Transcribing with Groq" -> Words.of(S.work_step_transcribing_groq)
-        "Waiting for Groq's free limit" -> Words.of(S.work_step_waiting_groq)
-        "Loading speech model" -> Words.of(S.work_step_loading_model)
-        "Transcribing on this phone" -> Words.of(S.work_step_transcribing_phone)
-        "Editing with Gemini" -> Words.of(S.work_step_editing_gemini)
-        "Editing with ChatGPT" -> Words.of(S.work_step_editing_chatgpt)
-        else -> step
-    }
-
-    /**
-     * [message] to show: as it was saved (in the phone's language when it was made), except Gemini's daily limit,
-     * which is saved in English because it's compared ([com.slowpixels.compactcast.edit.Gemini.DAILY_LIMIT]).
-     */
-    val messageText: String get() =
-        if (message == com.slowpixels.compactcast.edit.Gemini.DAILY_LIMIT) Words.of(S.work_gemini_daily_limit) else message
 }
 
 @Serializable
@@ -134,7 +80,7 @@ data class Episode(
     val pubDate: Long,
     val audioUrl: String,
     val duration: Double? = null,
-    /** Show notes, in libraries saved by 0.3.34 or earlier. They're kept in notes.json now ([Library.notes]). */
+    /** Show notes are kept in notes.json ([Library.notes]); only a very old library has them here. */
     val summary: String = "",
     val artworkUrl: String? = null,
     val chaptersUrl: String? = null,
@@ -144,23 +90,22 @@ data class Episode(
     val played: Boolean = false,
     /** When it was marked played; its download is deleted a day later. */
     val playedAt: Long? = null,
-    /** Starts of the chapters listened through (not jumped past), for greying them in the chapter list. */
+    /** Starts of the chapters listened through (not jumped past). */
     val heardChapters: List<Double> = emptyList(),
+    /** Starts of the chapters unticked in the chapter list: playback jumps over them. */
+    val skippedChapters: List<Double> = emptyList(),
     val lastPlayedAt: Long? = null,
-    val editRequested: Boolean = false,
-    /** When Edit was tapped; edits run in this order. */
+    /** Asked for: it's downloaded, and it's in My Feed. (The saved name is 1.0.0's, so its libraries still read.) */
+    @SerialName("editRequested") val requested: Boolean = false,
+    /** When it was asked for; downloads run in this order. */
     val requestedAt: Long? = null,
     val dismissed: Boolean = false,
     val localFile: String? = null,
-    val state: EditState = EditState(),
-    /** Failed edits are tried again quietly, up to three times. */
-    val editAttempts: Int = 0,
+    val state: DownloadState = DownloadState(),
+    /** A failed download is tried again quietly, up to three times. */
+    @SerialName("editAttempts") val attempts: Int = 0,
     /** When the next quiet try may start. */
     val retryAt: Long? = null,
-    /** Clean listening for this episode alone; null follows the setting in Settings. */
-    val cleanListening: Boolean? = null,
-    /** Got as is because its show's AI wasn't set up yet; edited once it is, if it hasn't been played. */
-    val plain: Boolean = false,
     /** Marked explicit by its feed (its own itunes:explicit, else its show's). Hidden while Hide explicit episodes is on. */
     val explicit: Boolean = false,
 ) {
@@ -175,60 +120,15 @@ data class Episode(
     }
 }
 
+/** [source]: "feed" (the show's chapters file) or "embedded" (in the MP3 itself). */
 @Serializable
-data class Chapter(val start: Double, val title: String, val source: String = "ai")
+data class Chapter(val start: Double, val title: String, val source: String = "feed")
 
-@Serializable
-data class Segment(
-    val id: String,
-    val start: Double,
-    val end: Double,
-    /** ad, selfPromotion, themeSong, intro, outro, housekeeping, custom */
-    val kind: String,
-    val label: String,
-    val byRequest: Boolean = false,
-    /** The user's switch: true = cut, false = keep, null = follow the show's rules. */
-    val userChoice: Boolean? = null,
-    /** "ai", or "chapter" for a chapter the show itself titles "Sponsor: …". */
-    val source: String = "ai",
-) {
-    val duration get() = maxOf(0.0, end - start)
-
-    /** The label as a name for one line: its first phrase, about 40 characters at most (the AI sometimes writes notes). */
-    val shortLabel: String get() = Kinds.shorten(label).ifBlank { Kinds.saved(kind) }
-
-    /** [shortLabel] on screen: a kind's own name in the phone's language when the AI gave the cut no name of its own. */
-    val shownLabel: String get() = shortLabel.let { if (it == Kinds.saved(kind)) Kinds.short(kind) else it }
-
-    fun isSkipped(rules: ShowRules): Boolean = userChoice ?: (kind in rules.skipKinds || byRequest)
-
-    /**
-     * Very short AI cuts in the middle of a conversation make playback jump
-     * for little gain, so they're left in. Short tags at the very start or
-     * end are fine to cut, and so is anything the listener chose or asked for.
-     */
-    fun worthCutting(episodeLength: Double): Boolean {
-        if (userChoice == true || byRequest || source != "ai") return true
-        if (duration >= 12) return true
-        return start < 90 || (episodeLength > 0 && end > episodeLength - 90)
-    }
-}
-
-/**
- * A Bible verse (or a few) read aloud: the words exactly as printed in the
- * [translation] being read ("ESV", "NIV"), not as spoken.
- */
-@Serializable
-data class ScriptureRef(val start: Double, val end: Double, val reference: String, val text: String = "", val translation: String = "")
-
-/** A stretch with sexual content, found by the AI editor (Clean listening can skip it). */
-@Serializable
-data class Flagged(val start: Double, val end: Double, val label: String = "")
-
+/** One timed line of a transcript. */
 @Serializable
 data class Line(val start: Double, val end: Double, val text: String)
 
-/** Someone who speaks in an episode, numbered from 1. [name] is empty until the AI is sure of it or the listener names them. */
+/** Someone who speaks in an episode, numbered from 1. [name] is empty when the show's transcript only numbers its voices. */
 @Serializable
 data class Speaker(val id: Int, val name: String = "") {
     val label get() = name.ifBlank { Words.of(S.work_speaker_numbered, Words.number(id)) }
@@ -241,112 +141,19 @@ data class Turn(val start: Double, val speaker: Int)
 @Serializable
 data class TranscriptLink(val url: String, val type: String)
 
-/** What the show itself publishes for an episode, read before (or without) a download or an edit. */
+/** What a show publishes with an episode besides its sound: its chapters, and a transcript if there is one. */
 @Serializable
 data class Published(
     val chapters: List<Chapter> = emptyList(),
+    /** The show's transcript, line by line with its times. */
     val transcript: List<Line> = emptyList(),
-    /** Who speaks, from the labels in the show's transcript ("Marco: …"), as the AI's speakers are kept. */
+    /** Who speaks, from the labels in the show's transcript ("Marco: …"). */
     val speakers: List<Speaker> = emptyList(),
     val turns: List<Turn> = emptyList(),
-)
-
-@Serializable
-data class Span(val start: Double, val end: Double)
-
-/** Everything computed for one downloaded file. */
-@Serializable
-data class TimedWord(val text: String, val start: Double, val end: Double)
-
-@Serializable
-data class Analysis(
-    val episodeId: String,
-    val fileName: String,
-    val duration: Double = 0.0,
-    val silences: List<Span> = emptyList(),
-    val showChapters: List<Chapter> = emptyList(),
-    val aiChapters: List<Chapter> = emptyList(),
-    val segments: List<Segment> = emptyList(),
-    val transcript: List<Line> = emptyList(),
-    val summary: String = "",
-    val provider: String = "",
-    val disabledChapterStarts: List<Double> = emptyList(),
-    /** Where scripture is read aloud (Christian shows only). */
-    val scripture: List<ScriptureRef> = emptyList(),
-    /** [Scripture.VERSION] once scripture was found word for word from the translation; older edits are checked again. */
-    val scriptureVersion: Int = 0,
-    /** Exact times of swearing, from word-timed transcription (Clean listening). */
-    val explicitTimes: List<Span>? = null,
-    /** Optional raw boundaries for future re-evaluation; older APKs ignore these additive fields. */
-    val wordTimings: List<TimedWord>? = null,
-    /** 0: legacy/estimated ranges; 2: neighbor-bounded word timings. */
-    val profanityTimingVersion: Int = 0,
-    /** Exact times of God's name in vain ("oh my God"), likewise. */
-    val vainTimes: List<Span>? = null,
-    /** Sexual content, from the AI editor; [contentChecked] once an edit looked for it. */
-    val sexual: List<Flagged> = emptyList(),
-    val contentChecked: Boolean = false,
-    /** Who speaks and where each turn starts: from a show's own transcript, renamed by the listener. Kept for edits saved before. */
-    val speakers: List<Speaker> = emptyList(),
-    val turns: List<Turn> = emptyList(),
-    val speakersChecked: Boolean = false,
+    /** A transcript with no times at all (plain text, a web page), by paragraph: to read, not to follow. */
+    val reading: List<String> = emptyList(),
 ) {
-    /** Who's speaking at [t], if the speakers are known. */
-    fun speakerAt(t: Double): Speaker? {
-        val id = turns.lastOrNull { it.start <= t + 0.01 }?.speaker ?: return null
-        return speakers.firstOrNull { it.id == id }
-    }
-
-    fun chapters(mode: String): List<Chapter> = when (mode) {
-        "never" -> showChapters
-        "always" -> aiChapters.ifEmpty { showChapters }
-        else -> showChapters.ifEmpty { aiChapters }
-    }
-}
-
-object Kinds {
-    val all = listOf("ad", "selfPromotion", "themeSong", "intro", "outro", "housekeeping", "custom")
-    // On screen it's "Sponsors" and "Plugs", never "ads" (David, Nov 26: the store and the site never say it either). The
-    // ids ("ad", "selfPromotion") are saved in every show's settings, so they stay.
-    fun label(k: String) = when (k) {
-        "ad" -> Words.of(S.work_kind_ad)
-        "selfPromotion" -> Words.of(S.work_kind_self_promotion)
-        "themeSong" -> Words.of(S.work_kind_theme_song)
-        "intro" -> Words.of(S.work_kind_intro)
-        "outro" -> Words.of(S.work_kind_outro)
-        "housekeeping" -> Words.of(S.work_kind_housekeeping)
-        else -> Words.of(S.work_kind_custom)
-    }
-    /** "Opening NetSuite sponsor read. Boundary needs…" → "Opening NetSuite sponsor read". */
-    fun shorten(label: String): String {
-        val t = label.trim().split(Regex("(?<=[.;:!?])\\s|\\s[–—]\\s")).first().trim().trimEnd('.', ';', ':', ',')
-        if (t.length <= 40) return t
-        return t.take(40).substringBeforeLast(' ').ifBlank { t.take(40) }.trimEnd(',', ';', ':') + "…"
-    }
-
-    /**
-     * [short] in English, as it's saved into an edit when the AI gives a cut no name, kept in lessons for the AI and sent
-     * to the Mac link: data, so never translated. [Segment.shownLabel] and [Skip.shownLabel] show it in the phone's language.
-     */
-    fun saved(k: String) = when (k) {
-        "ad" -> "Sponsor"
-        "selfPromotion" -> "Plug"
-        "themeSong" -> "Theme"
-        "intro" -> "Intro"
-        "outro" -> "Outro"
-        "housekeeping" -> "Housekeeping"
-        else -> "Custom"
-    }
-
-    fun short(k: String) = when (k) {
-        "ad" -> Words.of(S.work_tag_ad)
-        "selfPromotion" -> Words.of(S.work_tag_self_promotion)
-        "themeSong" -> Words.of(S.work_tag_theme_song)
-        "intro" -> Words.of(S.work_tag_intro)
-        "outro" -> Words.of(S.work_tag_outro)
-        "housekeeping" -> Words.of(S.work_tag_housekeeping)
-        else -> Words.of(S.work_tag_custom)
-    }
+    val hasTranscript get() = transcript.isNotEmpty() || reading.isNotEmpty()
 }
 
 object Hash {
@@ -379,7 +186,7 @@ object Clock {
 }
 
 /**
- * A time or length read from outside (a feed, an AI's answer, the Mac link), or null if it isn't one. Kotlin reads
- * "NaN" and "Infinity" as numbers, and one such value in the library stopped every save after it (review 1.4).
+ * A time or length read from outside (a feed, a chapters file), or null if it isn't one. Kotlin reads "NaN" and
+ * "Infinity" as numbers, and one such value in the library stopped every save after it.
  */
 fun Double?.asTime(): Double? = this?.takeIf { it.isFinite() && it >= 0.0 }

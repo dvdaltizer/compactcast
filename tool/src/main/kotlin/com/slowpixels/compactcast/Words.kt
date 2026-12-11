@@ -5,8 +5,7 @@ package com.slowpixels.compactcast
  * Kompakt says it, made by scripts/make_words.py; none is written in the Kotlin. English for now: the names are the
  * Kompakt's, so its eight other languages can follow by the same names.
  *
- * Not translated, on purpose: what's sent to the AI (its prompts), the system log and the names of companies and
- * services.
+ * Not translated, on purpose: the system log and the names of companies and services.
  */
 object Words {
     fun of(id: Int, vararg args: Any?): String = format(En.strings[id], args)

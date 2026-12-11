@@ -42,7 +42,6 @@ data class Playlist(val id: String = java.util.UUID.randomUUID().toString(), val
  */
 class Library(val dir: File) {
     val episodesDir = File(dir, "episodes").apply { mkdirs() }
-    private val analysisDir = File(dir, "analysis").apply { mkdirs() }
     private val publishedDir = File(dir, "published").apply { mkdirs() }
     private val file = File(dir, "library.json")
     // Old episodes nobody has touched (most of a long-running show's back catalogue) live in archive.json, apart from
@@ -58,15 +57,10 @@ class Library(val dir: File) {
     @Volatile private var writtenArchive: Map<String, Episode>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var saveJob: Job? = null
-    /** The last few edits read, newest last. One long episode's transcript and word timings fill several megabytes of memory. */
-    private val analysisCache = object : LinkedHashMap<String, Analysis>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Analysis>?) = size > 8
+    /** The last few episodes' chapters and transcripts read, newest last: a long transcript is a lot to hold on to. */
+    private val publishedCache = object : LinkedHashMap<String, Published>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Published>?) = size > 8
     }
-    private val analysisReads = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.FutureTask<Analysis?>>()
-    private val analysisWrites = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-    private val analysisWriteLock = Any()
-    private val analysisWrittenAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val publishedCache = java.util.concurrent.ConcurrentHashMap<String, Published>()
 
     /** Show notes found in a library saved before they moved to notes.json; set by [load], moved once [notes] are read. */
     @Volatile private var notesToMove = emptyMap<String, String>()
@@ -87,18 +81,17 @@ class Library(val dir: File) {
     /** What's in library.json now. */
     @Volatile private var written: LibraryData? = _state.value
 
-    /** Bumped when an analysis is saved, so screens showing cuts refresh. */
-    val analysisVersion = MutableStateFlow(0)
+    /** Bumped when an episode's chapters or transcript come in, so a screen showing them follows. */
+    val publishedVersion = MutableStateFlow(0)
 
     /** Called with episodes that appeared since the last refresh. */
     var onNewEpisodes: ((List<Episode>) -> Unit)? = null
-    /** Called with a newly followed show's newest episode, to edit it straight away. */
+    /** Called with a newly followed show's newest episode, to download it straight away. */
     var onFollowed: ((Episode) -> Unit)? = null
 
     /**
-     * An episode was marked played: work on it that hasn't finished isn't wanted any more, and whoever is doing it
-     * stops. Played to the end from a stream on mobile data, it was otherwise still downloaded, sent to Groq and
-     * edited once Wi-Fi came back (David, Dec 8, third pass).
+     * An episode was marked played: a download of it that hasn't finished isn't wanted any more, and stops. Played to
+     * the end from a stream on mobile data, it would otherwise still be downloaded once Wi-Fi came back.
      */
     var onNotWanted: ((String) -> Unit)? = null
 
@@ -145,12 +138,12 @@ class Library(val dir: File) {
 
     /**
      * Whether an episode can wait in archive.json: old, not among its show's newest, and nothing about it that My Feed,
-     * Downloads, the player or an edit needs at start. Played ones can, since only a show's page lists them.
+     * Downloads or the player needs at start. Played ones can, since only a show's page lists them.
      */
     private fun archivable(e: Episode, now: Long, showCutoff: Long, listed: Boolean) =
         e.pubDate < showCutoff && e.pubDate < now - ARCHIVE_AFTER_MS && !listed &&
-            e.localFile == null && e.state == EditState() && !e.editRequested && e.requestedAt == null &&
-            e.retryAt == null && e.editAttempts == 0 && !e.plain && e.position <= 5 &&
+            e.localFile == null && e.state == DownloadState() && !e.requested && e.requestedAt == null &&
+            e.retryAt == null && e.attempts == 0 && e.position <= 5 &&
             (e.lastPlayedAt ?: 0) < now - ARCHIVE_AFTER_MS
 
     /** The library's episodes, split into those read at start and those that can wait in the archive. */
@@ -197,7 +190,7 @@ class Library(val dir: File) {
     private val notesLock = Any()
 
     init {
-        // Read when something wants them (an episode's page, a refresh, an edit): it's 14 MB and most of a second of the
+        // Read when something wants them (an episode's page, a refresh): it's 14 MB and most of a second of the
         // Kompakt's time, right when the app has just opened and is being tapped. Only moving them out of an old library
         // can't wait for that.
         if (notesToMove.isNotEmpty()) scope.launch { delay(2000); notesRead.start() }
@@ -301,7 +294,7 @@ class Library(val dir: File) {
 
     /**
      * Shows swiped away and waiting out their Undo: hidden everywhere (feed,
-     * New, Shows, the edit queue) and unsubscribed for good afterwards.
+     * New, Shows, the downloads) and unsubscribed for good afterwards.
      */
     val hiddenShows = MutableStateFlow<Set<String>>(emptySet())
     /**
@@ -311,7 +304,7 @@ class Library(val dir: File) {
     private fun visible(e: Episode) = (e.podcastId !in hiddenShows.value || keptAfterUnfollow(e)) && !e.dismissed && !hidesExplicit(e)
 
     /**
-     * Whether Settings › Clean listening › Hide explicit episodes is on. Read when a list is worked out, so a list asked
+     * Whether Settings › My Feed › Hide explicit episodes is on. Read when a list is worked out, so a list asked
      * for after the switch changes is right at once. Set by the app once Settings is read.
      */
     @Volatile var explicitHidden: () -> Boolean = { false }
@@ -346,7 +339,7 @@ class Library(val dir: File) {
         json.decodeFromString<Map<String, String>>(routing.getString("routes", "{}")!!)
     }.getOrDefault(emptyMap())
     val playlistRoutes = MutableStateFlow(readRoutes())
-    private fun admitted(e: Episode) = !e.dismissed && !e.played && !hidesExplicit(e) && e.podcastId !in hiddenShows.value && (e.state.isDone || e.editRequested)
+    private fun admitted(e: Episode) = !e.dismissed && !e.played && !hidesExplicit(e) && e.podcastId !in hiddenShows.value && (e.state.isDone || e.requested)
     private fun seen(show: String) = routing.getStringSet("seen:$show", emptySet()).orEmpty().toSet()
 
     @Synchronized fun routeShow(show: String, playlist: String?) {
@@ -356,7 +349,7 @@ class Library(val dir: File) {
             .putStringSet("seen:$show", data.episodes.values.filter { it.podcastId == show && admitted(it) }.map { it.id }.toSet()).apply()
         playlistRoutes.value = routes
     }
-    /** Explicit backfill; never downloads, edits, or removes anything from My Feed. */
+    /** Explicit backfill; never downloads or removes anything from My Feed. */
     fun addExistingToRoute(show: String) {
         val target = playlistRoutes.value[show] ?: return
         addToPlaylist(target, myFeed().filter { it.podcastId == show }.map { it.id })
@@ -408,8 +401,7 @@ class Library(val dir: File) {
     fun deletePlaylist(id: String) = edit { d -> d.copy(playlists = d.playlists.filter { it.id != id }) }
 
     /**
-     * Deletes a playlist with Undo, as episodes and snips have (it had none, and the swipe button said nothing;
-     * review 8.11): Undo puts it back in its place, with the shows that were routed to it.
+     * Deletes a playlist with Undo, as episodes have: Undo puts it back in its place, with the shows that were routed to it.
      */
     fun deletePlaylistWithUndo(id: String) {
         val before = data.playlists
@@ -440,7 +432,7 @@ class Library(val dir: File) {
         /** Every list but Downloads and a show's own page (which has [shownEpisodes]) leaves hidden explicit episodes out. */
         private val listed by lazy { if (hideExplicit) all.filterNot { it.explicit } else all }
         private fun visible(e: Episode) = (e.podcastId !in hidden || keptAfterUnfollow(e)) && !e.dismissed
-        val myFeed by lazy { listed.filter { visible(it) && !it.played && (it.state.isDone || it.editRequested) }.sortedByDescending { it.pubDate } }
+        val myFeed by lazy { listed.filter { visible(it) && !it.played && (it.state.isDone || it.requested) }.sortedByDescending { it.pubDate } }
         /** Only shows you follow: one you've unsubscribed from, or that's waiting out its Undo, has nothing new. */
         val newReleases by lazy {
             val following = data.podcasts.filter { it.followed && it.id !in hidden }.mapTo(HashSet()) { it.id }
@@ -450,7 +442,7 @@ class Library(val dir: File) {
         val downloadSizes by lazy { downloads.associate { it.id to downloadBytes(it) } }
         val inProgress by lazy { listed.filter { it.isInProgress && visible(it) }.sortedByDescending { it.lastPlayedAt ?: 0 } }
         val requested by lazy {
-            all.filter { it.editRequested && !it.state.isDone && it.state.kind != "failed" && it.podcastId !in hidden }
+            all.filter { it.requested && !it.state.isDone && it.state.kind != "failed" && it.podcastId !in hidden }
                 .sortedWith(compareBy({ it.requestedAt ?: Long.MAX_VALUE }, { -it.pubDate }))
         }
         val unplayedRecent by lazy {
@@ -475,10 +467,10 @@ class Library(val dir: File) {
         v.shows.getOrPut(podcastId) { v.byShow[podcastId].orEmpty().sortedByDescending { it.pubDate } }
     }
 
-    /** Your own feed: edited (or being edited) unplayed episodes, newest first. */
+    /** Your own feed: episodes downloaded (or being downloaded) and not played, newest first. */
     fun myFeed() = views().myFeed
 
-    /** Episodes asked for and not finished, in the order Edit was tapped. */
+    /** Episodes asked for and not finished, in the order they were asked for. */
     fun requested() = views().requested
 
     /** The New tab: what your shows put out lately, in the order they came out ([newReleases]). */
@@ -487,7 +479,7 @@ class Library(val dir: File) {
     /** Most episodes of a show waiting in My Feed: the show's own limit, else [default]; -1 = no limit. */
     fun feedLimit(p: Podcast, default: Int) = p.rules.feedLimit ?: default
 
-    /** How many of a show's episodes are in My Feed now (edited or being edited, unplayed). */
+    /** How many of a show's episodes are in My Feed now. */
     fun inFeed(podcastId: String) = myFeed().count { it.podcastId == podcastId }
 
     /**
@@ -499,7 +491,7 @@ class Library(val dir: File) {
         val ask = data.podcasts.filter { it.followed && it.rules.newEpisodes == "ask" }.associateBy { it.id }
         val feed = myFeed().groupingBy { it.podcastId }.eachCount()
         data.episodes.values.filter {
-            it.podcastId in ask && visible(it) && !it.played && !it.isInProgress && !it.editRequested && !it.state.isDone && it.pubDate > cutoff
+            it.podcastId in ask && visible(it) && !it.played && !it.isInProgress && !it.requested && !it.state.isDone && it.pubDate > cutoff
         }.groupBy { it.podcastId }.flatMap { (id, eps) ->
             val limit = feedLimit(ask.getValue(id), defaultLimit)
             val room = if (limit < 0) eps.size else maxOf(0, limit - (feed[id] ?: 0))
@@ -569,11 +561,11 @@ class Library(val dir: File) {
         if (played) { edit { it.copy(upNext = it.upNext - id) }; onNotWanted?.invoke(id) }
     }
 
-    /** Deletes the audio and its edit. */
+    /** Deletes the audio. */
     fun deleteDownload(id: String) = deleteDownloads(listOf(id))
 
     /**
-     * Deletes the audio and edits of [ids] with one change to the library. One change per episode copied and compared
+     * Deletes the audio of [ids] with one change to the library. One change per episode copied and compared
      * the whole library each time: unsubscribing from a long show on David's phone (15,000 episodes) spent over 8 s on
      * the main thread and Android closed the app as not responding (1.0.43).
      */
@@ -583,25 +575,18 @@ class Library(val dir: File) {
         dropFiles(eps)
         val gone = eps.mapTo(HashSet()) { it.id }
         edit { d ->
-            // With its download and edit gone an episode isn't asked for any more. Every episode that came through the
-            // queue keeps "asked for" once it's done; left so here, with no edit, it read as one still waiting to be
-            // worked on, and the queue downloaded and edited it all over again, a day after it was played
-            // (found trying the Kompakt's copy of this on its emulator, Dec 8). Nothing is asked for again by tidying.
+            // With its download gone an episode isn't asked for any more. Every episode that came through the queue keeps
+            // "asked for" once it's done; left so here, it would read as one still waiting, and the queue would download
+            // it all over again. Nothing is asked for again by tidying.
             d.copy(episodes = d.episodes.mapValues { (id, e) ->
-                if (id in gone) e.copy(localFile = null, state = EditState(), editRequested = false, requestedAt = null, retryAt = null, editAttempts = 0) else e
+                if (id in gone) e.copy(localFile = null, state = DownloadState(), requested = false, requestedAt = null, retryAt = null, attempts = 0) else e
             })
         }
     }
 
-    /** The files of [eps]: audio and edits. Only the edits there are are touched, read from one listing of the folder. */
+    /** The audio files of [eps]. */
     private fun dropFiles(eps: Collection<Episode>) {
-        val edits = analysisDir.list()?.toHashSet() ?: emptySet()
-        for (e in eps) {
-            localFile(e)?.delete()
-            analysisWrites.remove(e.id)?.cancel()
-            if ("${e.id}.json" in edits) File(analysisDir, "${e.id}.json").delete()
-        }
-        synchronized(analysisCache) { eps.forEach { analysisCache.remove(it.id) } }
+        for (e in eps) localFile(e)?.delete()
     }
 
     /**
@@ -633,9 +618,11 @@ class Library(val dir: File) {
             if (f.name !in files && f.lastModified() < hourAgo) f.delete()
         }
         dropShowless(keep)
-        // A ".tmp" is an edit being written right now (its name doesn't match an episode): left alone for an hour.
+        // A ".tmp" is one being written right now (its name doesn't match an episode): left alone for an hour.
         fun inFlight(f: File) = f.extension == "tmp" && f.lastModified() >= hourAgo
-        analysisDir.listFiles()?.forEach { f -> if (!inFlight(f) && data.episodes[f.nameWithoutExtension]?.localFile == null) f.delete() }
+        // Folders an earlier version kept things in.
+        File(dir, "analysis").takeIf { it.exists() }?.deleteRecursively()
+        File(dir, "cache").listFiles()?.forEach { f -> if (f.isDirectory && f.name != "art" && f.lastModified() < hourAgo) f.deleteRecursively() }
         publishedDir.listFiles()?.forEach { f -> if (!inFlight(f) && data.episodes[f.nameWithoutExtension] == null) f.delete() }
     }
 
@@ -649,8 +636,8 @@ class Library(val dir: File) {
         val shows = d.podcasts.mapTo(HashSet()) { it.id }
         val followed = d.podcasts.filter { it.followed }.mapTo(HashSet()) { it.id }
         val listed = d.playlists.flatMapTo(HashSet()) { it.episodeIds }
-        fun wanted(e: Episode) = e.podcastId in followed || e.isDownloaded || e.editRequested || e.position > 0 ||
-            e.state != EditState() || e.id == keep || e.id in listed
+        fun wanted(e: Episode) = e.podcastId in followed || e.isDownloaded || e.requested || e.position > 0 ||
+            e.state != DownloadState() || e.id == keep || e.id in listed
         val eps = d.episodes.filterValues { (it.podcastId in shows || it.isDownloaded) && wanted(it) }
         val left = eps.values.mapTo(HashSet()) { it.podcastId }
         val pods = d.podcasts.filter { it.followed || it.id in left }
@@ -664,23 +651,12 @@ class Library(val dir: File) {
     // region Subscribing
 
     /**
-     * Follows a show. With [editNewest] (searching and adding one) it gets
-     * easy defaults: new episodes are edited automatically, starting with the
-     * newest right now. OPML imports keep "Ask me", so nothing floods the queue.
+     * Follows a show. With [getNewest] (searching and adding one) new episodes come
+     * as Settings › My Feed has them, starting with the newest right now. OPML
+     * imports keep "Ask me", so nothing floods the queue.
      * [known] is the feed, if a details page has already read it.
      */
-    private fun newEpisodesDefault(): String = runCatching { com.slowpixels.compactcast.Cast.settings.v.newEpisodes }.getOrDefault("autoEdit")
-
-    private fun newShowModeDefault(): String = runCatching { com.slowpixels.compactcast.Cast.settings.v.newShowMode }.getOrDefault("edit")
-
-    /**
-     * A new show's rules. A show that looks Christian is only marked so by the listener's yes on the question that Add
-     * asks ([rulesOverride]); never by itself, so an OPML import or one episode taken from a preview changes nothing.
-     */
-    private fun newShowRules(newEpisodes: String, rulesOverride: ((ShowRules) -> ShowRules)? = null): ShowRules {
-        val base = ShowRules(newEpisodes = newEpisodes).withMode(newShowModeDefault())
-        return rulesOverride?.invoke(base) ?: base
-    }
+    private fun newEpisodesDefault(): String = runCatching { com.slowpixels.compactcast.Cast.settings.v.newEpisodes }.getOrDefault("auto")
 
     /**
      * Settings › My Feed › New episodes (1.0.58): every followed show at once, and new shows start the same way. A show
@@ -690,12 +666,7 @@ class Library(val dir: File) {
         edit { d -> d.copy(podcasts = d.podcasts.map { if (it.followed) it.copy(rules = it.rules.copy(newEpisodes = policy)) else it }) }
     }
 
-    suspend fun subscribe(
-        feedUrl: String,
-        editNewest: Boolean = true,
-        known: ParsedFeed? = null,
-        rulesOverride: ((ShowRules) -> ShowRules)? = null,
-    ): Podcast {
+    suspend fun subscribe(feedUrl: String, getNewest: Boolean = true, known: ParsedFeed? = null): Podcast {
         following(feedUrl)?.let { return it }
         // Network must stay off the UI thread (Android blocks it there).
         val feed = known ?: withContext(Dispatchers.IO) { FeedParser.fetch(feedUrl) }
@@ -704,19 +675,19 @@ class Library(val dir: File) {
         val p = podcast(feedUrl)?.let { old ->
             old.copy(followed = true, feedUrl = feedUrl, title = feed.title.ifBlank { feedUrl }, author = feed.author,
                 artworkUrl = feed.artworkUrl, summary = feed.summary, language = feed.language, subscribedAt = now, lastRefreshed = now,
-                explicit = feed.explicit == true, rules = rulesOverride?.invoke(old.rules) ?: old.rules)
+                explicit = feed.explicit == true)
         }
             ?: Podcast(
                 id = feedUrl, feedUrl = feedUrl, title = feed.title.ifBlank { feedUrl }, author = feed.author,
                 artworkUrl = feed.artworkUrl, summary = feed.summary, language = feed.language,
                 lastRefreshed = now, explicit = feed.explicit == true,
                 // New episodes as Settings › My Feed says for every show (1.0.58); Automatic unless changed there.
-                rules = newShowRules(newEpisodes = if (editNewest) newEpisodesDefault() else "ask", rulesOverride = rulesOverride),
+                rules = ShowRules(newEpisodes = if (getNewest) newEpisodesDefault() else "ask"),
             )
         edit { d -> d.copy(podcasts = d.podcasts.filter { it.id != p.id } + p) }
         val added = withContext(Dispatchers.Default) { merge(feed, p) }
         // The newest is got straight away only when new episodes come by themselves; Ask me and Ignore wait for you.
-        added.maxByOrNull { it.pubDate }?.let { if (editNewest && p.rules.newEpisodes == "autoEdit") onFollowed?.invoke(it) else onNewEpisodes?.invoke(listOf(it)) }
+        added.maxByOrNull { it.pubDate }?.let { if (getNewest && p.rules.newEpisodes == "auto") onFollowed?.invoke(it) else onNewEpisodes?.invoke(listOf(it)) }
         return p
     }
 
@@ -737,7 +708,7 @@ class Library(val dir: File) {
             artworkUrl = feed.artworkUrl, summary = feed.summary, language = feed.language, followed = false, explicit = feed.explicit == true,
             // As Settings › My Feed has new shows: following it later keeps these rules, and "Automatic" here made
             // that follow Automatic whatever the listener had chosen (third pass).
-            rules = newShowRules(newEpisodes = newEpisodesDefault()),
+            rules = ShowRules(newEpisodes = newEpisodesDefault()),
         )
         val guid = item.guid.ifBlank { audio }
         val id = Episode.makeId(p.id, guid)
@@ -760,8 +731,8 @@ class Library(val dir: File) {
     }
 
     /**
-     * Stops following a show (David, Nov 14: "if it is downloaded and edited, leave it. But if not... they need to go").
-     * Episodes downloaded and ready to play stay where they are, with the show kept, unfollowed, for their name and edit;
+     * Stops following a show (David, Nov 14: "if it is downloaded ..., leave it. But if not... they need to go").
+     * Episodes downloaded and ready to play stay where they are, with the show kept, unfollowed, for their name;
      * everything else of the show goes, downloads and all. With nothing kept, the show goes too.
      */
     fun unsubscribe(id: String) {
@@ -854,89 +825,26 @@ class Library(val dir: File) {
 
     // endregion
 
-    // region Analysis
+    // region Chapters and transcripts
 
-    /** An episode's edit, read from storage if need be: that takes a moment over a long transcript, so not while drawing. */
-    fun analysis(id: String): Analysis? {
-        analysisIfLoaded(id)?.let { return it }
-        // One read at a time: a tap that lands while [warmAnalysis] is reading waits for that, rather than starting over.
-        val read = analysisReads.getOrPut(id) { java.util.concurrent.FutureTask { readAnalysis(id) } }
-        read.run()
-        return try { read.get() } finally { analysisReads.remove(id, read) } // even if the read failed (review 8.7)
-    }
-
-    /** An episode's edit if it's in memory: safe while drawing. */
-    fun analysisIfLoaded(id: String): Analysis? = synchronized(analysisCache) { analysisCache[id] }
-
-    private fun readAnalysis(id: String): Analysis? {
-        val f = File(analysisDir, "$id.json")
-        if (!f.exists()) return null
-        val a = runCatching { json.decodeFromString<Analysis>(f.readText()) }.getOrNull() ?: return null
-        if (a.fileName != episode(id)?.localFile) return null
-        // A newer one may have been saved while this was reading.
-        return synchronized(analysisCache) { analysisCache.getOrPut(id) { a } }
-    }
-
-    /** Starts reading an edit that's about to be wanted (a finger is on its row), and what its page shows from it. */
-    fun warmAnalysis(id: String) {
-        if (analysisIfLoaded(id) != null || episode(id)?.localFile == null) return
-        scope.launch { analysis(id)?.let { Profanity.tallyOf(it.transcript) } }
-    }
-
-    fun saveAnalysis(a: Analysis) {
-        synchronized(analysisCache) { analysisCache[a.episodeId] = a }
-        analysisVersion.value++
-        // Written at once, so an edit's result is safe even if Android closes the app right after. Quick changes
-        // after that (chapter ticks) are written once, as they end up: a long transcript takes a while to write,
-        // and writes running side by side could finish out of order.
-        val now = System.currentTimeMillis()
-        val quick = now - (analysisWrittenAt.put(a.episodeId, now) ?: 0L) < 1_500
-        analysisWrites.remove(a.episodeId)?.cancel()
-        analysisWrites[a.episodeId] = scope.launch {
-            if (quick) kotlinx.coroutines.delay(500)
-            val f = File(analysisDir, "${a.episodeId}.json")
-            val text = runCatching { json.encodeToString(a) }.getOrNull() ?: return@launch
-            // Checked again once the lock is ours: a newer edit may have replaced this one while it waited (review 1.8).
-            synchronized(analysisWriteLock) { if (isActive) writeWhole(f, text) }
-        }
-    }
-
-    /** The show's own chapters and transcript for an episode, once read (they don't depend on the download). */
+    /** What an episode's show publishes with it, once read ([com.slowpixels.compactcast.feeds.Extras]); from storage if need be. */
     fun published(id: String): Published? {
-        publishedCache[id]?.let { return it }
+        publishedIfLoaded(id)?.let { return it }
         val f = File(publishedDir, "$id.json")
         if (!f.exists()) return null
-        return runCatching { json.decodeFromString<Published>(f.readText()) }.getOrNull()
-            // Kept before 1.0.2 with each line's label in its text.
-            ?.let(com.slowpixels.compactcast.feeds.PublishedTranscript::withSpeakers)?.also { publishedCache[id] = it }
+        val p = runCatching { json.decodeFromString<Published>(f.readText()) }.getOrNull() ?: return null
+        // A newer one may have been saved while this was reading.
+        return synchronized(publishedCache) { publishedCache.getOrPut(id) { com.slowpixels.compactcast.feeds.PublishedTranscript.withSpeakers(p) } }
     }
+
+    /** The same, if it's in memory: for a page's first draw, which mustn't wait for storage. */
+    fun publishedIfLoaded(id: String): Published? = synchronized(publishedCache) { publishedCache[id] }
 
     fun savePublished(id: String, p: Published) {
-        publishedCache[id] = p
-        analysisVersion.value++
+        synchronized(publishedCache) { publishedCache[id] = p }
+        publishedVersion.value++
         val f = File(publishedDir, "$id.json")
         scope.launch { runCatching { json.encodeToString(p) }.getOrNull()?.let { writeWhole(f, it) } }
-    }
-
-    /**
-     * What the player shows: the edit's analysis, with the show's own chapters and transcript filling in
-     * whatever it doesn't have yet (or ever, for As is shows and episodes still streaming).
-     */
-    fun shown(id: String): Analysis? = shown(id, analysis(id), published(id))
-
-    /** [shown], with only what's already in memory: for a page's first draw, which mustn't wait for storage. */
-    fun shownIfLoaded(id: String): Analysis? = shown(id, analysisIfLoaded(id), publishedCache[id])
-
-    private fun shown(id: String, a: Analysis?, p: Published?): Analysis? {
-        if (p == null) return a
-        if (a == null) {
-            if (p.chapters.isEmpty() && p.transcript.isEmpty()) return null
-            return Analysis(episodeId = id, fileName = "", duration = episode(id)?.duration ?: 0.0, showChapters = p.chapters,
-                transcript = p.transcript, speakers = p.speakers, turns = p.turns)
-        }
-        val chapters = a.showChapters.ifEmpty { p.chapters }
-        if (a.transcript.isNotEmpty()) return a.copy(showChapters = chapters)
-        return a.copy(showChapters = chapters, transcript = p.transcript, speakers = p.speakers, turns = p.turns)
     }
 
     // endregion
@@ -970,17 +878,18 @@ class Library(val dir: File) {
         notesToMove = d.episodes.filterValues { it.summary.isNotEmpty() }.mapValues { it.value.summary }
         // Work interrupted by the app closing isn't running any more; drop
         // references to files that are gone.
-        return d.copy(episodes = d.episodes.mapValues { (_, e) ->
+        return d.copy(podcasts = d.podcasts.map { it.copy(rules = it.rules.copy(newEpisodes = newEpisodesChoice(it.rules.newEpisodes) ?: "ask")) }, episodes = d.episodes.mapValues { (_, e) ->
             var x = e
-            // Requested edits that hadn't finished wait in line again; anything
-            // else that was mid-way just stops.
-            val unfinished = x.editRequested && !x.state.isDone && x.state.kind != "failed"
-            if (unfinished) x = x.copy(state = EditState("queued"))
-            else if (x.state.isBusy) x = x.copy(state = EditState())
+            // Downloads that hadn't finished wait in line again; anything else that was mid-way just stops.
+            val unfinished = x.requested && !x.state.isDone && x.state.kind != "failed"
+            if (unfinished) x = x.copy(state = DownloadState("queued"))
+            else if (x.state.isBusy) x = x.copy(state = DownloadState())
             if (x.localFile != null && !File(episodesDir, x.localFile!!).exists()) {
-                x = if (x.state.isDone) x.copy(localFile = null, state = EditState(), editRequested = false, requestedAt = null)
+                x = if (x.state.isDone) x.copy(localFile = null, state = DownloadState(), requested = false, requestedAt = null)
                 else x.copy(localFile = null)
             }
+            // Saved by 1.0.0, which had more to do to an episode than download it: one that's on the phone is ready.
+            if (x.localFile != null && !x.state.isDone) x = x.copy(state = DownloadState("done"))
             if (x.played && x.playedAt == null) x = x.copy(playedAt = System.currentTimeMillis())
             if (x.summary.isNotEmpty()) x = x.copy(summary = "")
             x
@@ -990,7 +899,7 @@ class Library(val dir: File) {
     /**
      * Saves at most every few seconds: the first change starts the clock, and
      * the save writes whatever is current then. Busy moments (playback,
-     * editing progress) no longer rewrite the whole library each time.
+     * download progress) don't rewrite the whole library each time.
      */
     private fun scheduleSave() {
         // Called inside [edit]'s lock. The save goes round again while something changed during the last write, and
@@ -1060,7 +969,7 @@ const val NEW_DAYS = 14
 /**
  * The New tab (David: "ONLY see what's new in newest order of release ... what was released from the creators"): every
  * unplayed episode of the shows you follow from the last [NEW_DAYS] days, newest release first. Unlike My Feed it doesn't
- * matter whether an episode is downloaded, edited or started, how a show's new episodes arrive, or how many a show has.
+ * matter whether an episode is downloaded or started, how a show's new episodes arrive, or how many a show has.
  * Ones you've cleared away (swiped, deleted) stay out, and so do shows you've unsubscribed from or that are waiting out
  * an Undo ([following] has only the shows to list).
  */
@@ -1071,7 +980,6 @@ fun newReleases(episodes: Collection<Episode>, now: Long, following: Set<String>
 }
 
 /**
- * An episode that stays when you unsubscribe from its show: downloaded and ready to play (edited, or as is for a show
- * that isn't edited), and not played yet.
+ * An episode that stays when you unsubscribe from its show: downloaded and ready to play, and not played yet.
  */
 fun keptAfterUnfollow(e: Episode) = e.isDownloaded && e.state.isDone && !e.played

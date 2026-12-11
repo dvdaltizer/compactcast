@@ -21,7 +21,6 @@ import androidx.media3.exoplayer.MediaExtractorCompat
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mp3.Mp3Extractor
 import com.slowpixels.compactcast.feeds.Net
-import com.slowpixels.compactcast.model.Profanity
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -30,17 +29,17 @@ import kotlin.math.min
 
 /**
  * CompactCast's own player for the Light Phone. Light's kit has a player of its own, but it can't shorten silences, boost
- * voices or seek exactly in the MP3s whose header is wrong (shows that stitch sponsor reads in: the Kompakt's 1.0.53
- * bug), and cuts and swear words would drift on exactly those. So the sound is made here, from Media3's own parts, which
- * Light allows, and Android's AudioTrack, which needs no Context:
+ * voices or seek exactly in the MP3s whose header is wrong (shows that stitch different sound into each download: the
+ * Kompakt's 1.0.53 bug), and chapters and skips would drift on exactly those. So the sound is made here, from Media3's
+ * own parts, which Light allows, and Android's AudioTrack, which needs no Context:
  *
  * the file or stream → Media3's extractor (downloaded MP3s seek through an index of their own frames, as the Kompakt's
- * player does) → Android's decoder → cuts (the stretch is never decoded: playback jumps from a cut's first sample to the
- * end of it) → Smart Speed (pauses longer than a moment are shortened) → Clean listening's mutes (silence sample by
- * sample, with the Kompakt's short fades) → the sleep timer's fade → Voice Boost (the Kompakt's own compressor) → the
- * speaker, at the chosen speed (Android's own time-stretch keeps voices at their pitch).
+ * player does) → Android's decoder → skips (an unticked chapter, a show's first or last seconds: the stretch is never
+ * decoded, playback jumps from its first sample to the end of it) → Smart Speed (pauses longer than a moment are
+ * shortened) → the sleep timer's fade → Voice Boost (the Kompakt's own compressor, a plain volume curve) → the speaker,
+ * at the chosen speed (Android's own time-stretch keeps voices at their pitch).
  *
- * Everything is decided by the time in the recording, so cuts and mutes land on the right sample whatever the speed.
+ * Everything is decided by the time in the recording, so skips land on the right sample whatever the speed.
  * Light's own player plays silence beside this one ([Holder]) for the lock screen, audio focus and the foreground
  * service. Commands come from the main thread; the sound is made on a thread of its own; [Events] come back on the main
  * thread.
@@ -56,8 +55,6 @@ class Engine(private val events: Events) {
         fun durationKnown(seconds: Double)
         /** Playback paused itself at the stop point ([stopAt]). */
         fun stoppedAt(seconds: Double)
-        /** A swear word went quiet as it played (for the tally in Settings › About). */
-        fun wordMuted()
     }
 
     /** A stretch playback jumps over when it reaches [start]. */
@@ -85,7 +82,6 @@ class Engine(private val events: Events) {
     @Volatile var gain = 1f
     /** Cuts, sorted, joined where they touch or overlap. Set by the player hub; read on the sound's thread. */
     @Volatile var cuts: List<Cut> = emptyList()
-    @Volatile var mutes: List<Profanity.MuteWindow> = emptyList()
     /**
      * Where playback pauses by itself (Stop after this chapter), or null. Set under [lock]: when the sound's thread
      * reaches the point it clears that point only, never one set a moment before (a jump of yours moves it on to the
@@ -253,7 +249,6 @@ class Engine(private val events: Events) {
     private var boostCurve: BoostCurve? = null
     /** Smart Speed: how long the sound has been quiet, in frames. */
     private var quietRun = 0L
-    private var lastWordMuted = -1.0
     /** How far into the recording reading has got: the last sample handed to the decoder, or where the last jump went. */
     private var fedTo = 0.0
     /** The stream or file that last stopped short of its length without a word of trouble, and where ([dropped]). */
@@ -540,7 +535,7 @@ class Engine(private val events: Events) {
         return java.io.IOException(stoppedMessage(isRemote(o.path), trouble != null, fedTo, o.duration), trouble)
     }
 
-    /** Decoded sound starting at [start] seconds: cuts, Smart Speed, mutes, the fade and the boost, then out. */
+    /** Decoded sound starting at [start] seconds: skips, Smart Speed, the fade and the boost, then out. */
     private fun take(pcm: ShortArray, start: Double) {
         if (track == null) makeTrack()
         val ch = channels
@@ -613,7 +608,7 @@ class Engine(private val events: Events) {
         if (until > runFrom) write(pcm, runFrom, until, start)
     }
 
-    /** A stretch of frames with nothing left out, through mutes, fade and boost, into the track. */
+    /** A stretch of frames with nothing left out, through the fade and the boost, into the track. */
     private fun write(pcm: ShortArray, from: Int, until: Int, start: Double) {
         val ch = channels
         val n = until - from
@@ -621,24 +616,8 @@ class Engine(private val events: Events) {
         System.arraycopy(pcm, from * ch, buf, 0, n * ch)
         val t0 = start + from.toDouble() / rate
         val t1 = start + until.toDouble() / rate
-        // Clean listening: silence inside a swear word, with the Kompakt's fades either side.
-        val near = mutes.filter { it.fadeStart < t1 && it.fadeEnd > t0 }
         val fade = gain
-        if (near.isNotEmpty() || fade < 0.999f) {
-            var f = 0
-            while (f < n) {
-                val t = t0 + f.toDouble() / rate
-                var g = fade
-                for (w in near) g = min(g, fade * w.gain(t))
-                if (g == 0f && near.any { it.gain(t) == 0f } && abs(t - lastWordMuted) > 0.5) {
-                    lastWordMuted = t
-                    post { events.wordMuted() }
-                }
-                val block = min(BLOCK, n - f)
-                if (g < 0.999f) for (k in f * ch until (f + block) * ch) buf[k] = (buf[k] * g).toInt().toShort()
-                f += block
-            }
-        }
+        if (fade < 0.999f) for (k in buf.indices) buf[k] = (buf[k] * fade).toInt().toShort()
         if (boost) {
             val c = boostCurve ?: BoostCurve(rate).also { boostCurve = it }
             for (f in 0 until n) {
@@ -862,7 +841,7 @@ class Engine(private val events: Events) {
 
         /**
          * Every byte there was to come has been handed over: that is the end of the file, whatever the file's own
-         * header says its length is (shows that stitch sponsor reads in get those wrong). Counted from the bytes alone
+         * header says its length is (shows that stitch different sound into each download get those wrong). Counted from the bytes alone
          * ([sentAll]), without waiting to be told "no more" as well: Media3's MP3 reader stops at the end of the data
          * by itself and never asks, so a healthy stream whose length was guessed too long (no Xing header and a
          * changing bitrate, or a large tag at its end) failed at its true end as "stopped" (David, Dec 8, third pass).
@@ -910,8 +889,6 @@ class Engine(private val events: Events) {
         const val SMART_KEEP = 0.28
         /** Quieter than this (about −46 dB) counts as a pause. */
         private const val QUIET = 160
-        /** Mutes and the fade are worked out every this many frames (about 1.5 ms). */
-        private const val BLOCK = 64
         private const val GO = 0
         private const val PAUSED = 1
         private const val ABORT = 2
@@ -1040,7 +1017,7 @@ class Engine(private val events: Events) {
          * cut or a chapter stop point. A stop point trims the buffer right at [stopAt] so nothing past it enters the
          * track; if a cut starts strictly earlier, the cut runs first.
          *
-         * A cut playback is already inside (one that came in after playback passed its start: an edit finishing, a
+         * A cut playback is already inside (one that came in after playback passed its start: a
          * chapter switched off) is jumped at once, with nothing emitted. A cut that ends no later than it starts (a
          * switched-off last chapter whose end isn't known yet) or ends where playback already is, is passed over:
          * jumping to its end would go nowhere, or back, again and again. So every jump moves playback on.

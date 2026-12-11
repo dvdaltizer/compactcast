@@ -44,19 +44,19 @@ class LibraryFixesTest {
         val presentFile = File(File(dir, "episodes").apply { mkdirs() }, "present.mp3").apply { writeText("audio") }
         val zombie = ep("zombie", p.id).copy(
             localFile = "deleted.mp3",
-            state = EditState("done", cuts = 2),
-            editRequested = true,
+            state = DownloadState("done"),
+            requested = true,
             requestedAt = 1234L,
         )
         val intact = ep("intact", p.id).copy(
             localFile = presentFile.name,
-            state = EditState("done", cuts = 1),
-            editRequested = true,
+            state = DownloadState("done"),
+            requested = true,
         )
         val interrupted = ep("interrupted", p.id).copy(
-            localFile = "gone-mid-edit.mp3",
-            state = EditState("running", step = "Downloading"),
-            editRequested = true,
+            localFile = "gone-mid-download.mp3",
+            state = DownloadState("running", 0.4),
+            requested = true,
         )
         val initial = Library(dir)
         initial.edit {
@@ -70,8 +70,8 @@ class LibraryFixesTest {
         val reloaded = Library(dir)
         val z = reloaded.episode(zombie.id)!!
         assertNull(z.localFile)
-        assertEquals(EditState(), z.state)
-        assertFalse(z.editRequested)
+        assertEquals(DownloadState(), z.state)
+        assertFalse(z.requested)
         assertNull(z.requestedAt)
         assertFalse(reloaded.myFeed().any { it.id == zombie.id })
         assertFalse(reloaded.requested().any { it.id == zombie.id })
@@ -83,7 +83,7 @@ class LibraryFixesTest {
         val resumed = reloaded.episode(interrupted.id)!!
         assertNull(resumed.localFile)
         assertEquals("queued", resumed.state.kind)
-        assertTrue(resumed.editRequested)
+        assertTrue(resumed.requested)
     }
 
     @Test fun playlistAutoRoutingSkipsHiddenExplicitEpisodes() {
@@ -94,8 +94,8 @@ class LibraryFixesTest {
         val plId = lib.newPlaylist("Morning")
         lib.routeShow(p.id, plId)
 
-        val explicitEp = ep("explicit", p.id).copy(explicit = true, state = EditState("done"))
-        val cleanEp = ep("clean", p.id).copy(explicit = false, state = EditState("done"))
+        val explicitEp = ep("explicit", p.id).copy(explicit = true, state = DownloadState("done"))
+        val cleanEp = ep("clean", p.id).copy(explicit = false, state = DownloadState("done"))
         lib.edit { it.copy(episodes = mapOf(explicitEp.id to explicitEp, cleanEp.id to cleanEp)) }
 
         val routed = lib.data.playlists.single { it.id == plId }.episodeIds

@@ -156,7 +156,7 @@ fun ActionPill(
     }
 }
 
-/** Quiet non-interactive metadata pill (e.g. "AI EDITS", "15 MIN SAVED", "8 CUTS"). */
+/** Quiet non-interactive metadata pill (e.g. "AUTOMATIC"). */
 @Composable
 fun StatBadge(
     label: String,
@@ -302,69 +302,10 @@ fun MiniBar(fraction: Float, modifier: Modifier = Modifier, height: Dp = 0.42f.g
     }
 }
 
-/** Full-episode visual cut map for EpisodeScreen: rounded bar with every skipped cut hatched where it lands. */
-@Composable
-fun CutMapBar(duration: Double, skips: List<Skip>, progress: Float = 0f, modifier: Modifier = Modifier) {
-    if (duration <= 0.0) return
-    val colors = LightThemeTokens.colors
-    Canvas(modifier.fillMaxWidth().height(0.85f.gridUnitsAsDp())) {
-        val h = size.height
-        val r = CornerRadius(h / 2f, h / 2f)
-        val stroke = 1.5.dp.toPx()
-        val bar = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, h, r)) }
-        clipPath(bar) {
-            if (progress > 0f) {
-                drawRect(colors.content.copy(alpha = 0.25f), Offset.Zero, Size(size.width * progress.coerceIn(0f, 1f), h))
-            }
-            for (k in skips) {
-                val a0 = (k.start / duration).toFloat()
-                val a1 = (k.end / duration).toFloat()
-                if (a1 <= 0f || a0 >= 1f) continue
-                val x0 = a0.coerceIn(0f, 1f) * size.width
-                val x1 = maxOf(a1.coerceIn(0f, 1f) * size.width, x0 + 6f)
-                drawRect(colors.background, Offset(x0, 0f), Size(x1 - x0, h))
-                hatch(x0, 0f, x1 - x0, h, colors.content, gap = 7f, stroke = 2.2f)
-            }
-        }
-        drawRoundRect(
-            color = colors.content,
-            topLeft = Offset(stroke / 2f, stroke / 2f),
-            size = Size(size.width - stroke, h - stroke),
-            cornerRadius = r,
-            style = Stroke(stroke),
-        )
-    }
-}
-
-/** Vertical hatched swatch beside an individual cut toggle row: hatched when skipped, quiet outline when kept. */
-@Composable
-fun CutSwatch(skipped: Boolean, modifier: Modifier = Modifier) {
-    val colors = LightThemeTokens.colors
-    Canvas(modifier.size(width = 0.55f.gridUnitsAsDp(), height = 2.4f.gridUnitsAsDp())) {
-        val stroke = 1.25.dp.toPx()
-        val r = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-        if (skipped) {
-            val box = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, r)) }
-            clipPath(box) {
-                hatch(0f, 0f, size.width, size.height, colors.content, gap = 7f, stroke = 2f)
-            }
-            drawRoundRect(colors.content, Offset(stroke / 2f, stroke / 2f), Size(size.width - stroke, size.height - stroke), r, style = Stroke(stroke))
-        } else {
-            drawRoundRect(
-                colors.content.copy(alpha = 0.35f),
-                Offset(stroke / 2f, stroke / 2f),
-                Size(size.width - stroke, size.height - stroke),
-                r,
-                style = Stroke(stroke),
-            )
-        }
-    }
-}
-
 /** Minimal geometric monochrome icons matching LightOS stroke weight for Lists and Settings. */
 enum class Glyph {
-    FEED, NEW, SHOWS, DOWNLOADS, PLAYLISTS, SNIPS,
-    PLAYBACK, DISPLAY, CLEAN, AI, ABOUT, CHEVRON,
+    FEED, NEW, SHOWS, DOWNLOADS, PLAYLISTS,
+    PLAYBACK, DISPLAY, ABOUT, CHEVRON,
 }
 
 @Composable
@@ -428,18 +369,6 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, size: Dp = 1.65f.grid
                 }
                 drawPath(tri, ink)
             }
-            Glyph.SNIPS -> {
-                // Clean bookmark ribbon
-                val p = Path().apply {
-                    moveTo(w * 0.26f, h * 0.16f)
-                    lineTo(w * 0.74f, h * 0.16f)
-                    lineTo(w * 0.74f, h * 0.86f)
-                    lineTo(w * 0.50f, h * 0.68f)
-                    lineTo(w * 0.26f, h * 0.86f)
-                    close()
-                }
-                drawPath(p, ink, style = st)
-            }
             Glyph.PLAYBACK -> {
                 // Play triangle inside circle
                 drawCircle(ink, radius = w * 0.40f, style = st)
@@ -459,38 +388,6 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, size: Dp = 1.65f.grid
                     close()
                 }
                 drawPath(half, ink)
-            }
-            Glyph.CLEAN -> {
-                // Minimal shield with check
-                val p = Path().apply {
-                    moveTo(w * 0.5f, h * 0.14f)
-                    lineTo(w * 0.82f, h * 0.26f)
-                    lineTo(w * 0.82f, h * 0.52f)
-                    quadraticTo(w * 0.82f, h * 0.76f, w * 0.5f, h * 0.88f)
-                    quadraticTo(w * 0.18f, h * 0.76f, w * 0.18f, h * 0.52f)
-                    lineTo(w * 0.18f, h * 0.26f)
-                    close()
-                }
-                drawPath(p, ink, style = st)
-                val chk = Path().apply {
-                    moveTo(w * 0.36f, h * 0.52f)
-                    lineTo(w * 0.46f, h * 0.62f)
-                    lineTo(w * 0.66f, h * 0.40f)
-                }
-                drawPath(chk, ink, style = st)
-            }
-            Glyph.AI -> {
-                // Scissors / clean waveform sparkle
-                val big = Path().apply {
-                    moveTo(w * 0.44f, h * 0.14f)
-                    quadraticTo(w * 0.44f, h * 0.46f, w * 0.76f, h * 0.46f)
-                    quadraticTo(w * 0.44f, h * 0.46f, w * 0.44f, h * 0.78f)
-                    quadraticTo(w * 0.44f, h * 0.46f, w * 0.12f, h * 0.46f)
-                    quadraticTo(w * 0.44f, h * 0.46f, w * 0.44f, h * 0.14f)
-                    close()
-                }
-                drawPath(big, ink, style = st)
-                drawCircle(ink, radius = w * 0.08f, center = Offset(w * 0.78f, h * 0.76f))
             }
             Glyph.ABOUT -> {
                 // Minimal info circle

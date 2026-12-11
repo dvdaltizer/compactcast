@@ -1,17 +1,13 @@
 package com.slowpixels.compactcast.ui
 
-import com.slowpixels.compactcast.model.Analysis
 import com.slowpixels.compactcast.model.Chapter
-import com.slowpixels.compactcast.model.Line
-import com.slowpixels.compactcast.model.Profanity
-import com.slowpixels.compactcast.model.TimedWord
-import com.slowpixels.compactcast.play.Skip
+import com.slowpixels.compactcast.model.Published
 import kotlin.math.roundToInt
 
 /**
  * A timed sentence or clause inside a transcript [TranscriptBlock.Paragraph]. Keeps exact start/end times and
- * character bounds inside the paragraph text so live word highlighting and tap-to-seek stay accurate after raw
- * Whisper/caption chunks are stitched into readable paragraphs.
+ * character bounds inside the paragraph text so live word highlighting and tap-to-seek stay accurate after a show's
+ * caption chunks are stitched into readable paragraphs.
  */
 data class SpokenPiece(
     val start: Double,
@@ -19,7 +15,6 @@ data class SpokenPiece(
     val text: String,
     val charStart: Int,
     val charEnd: Int,
-    val words: List<TimedWord>? = null,
 )
 
 /** One visual item in the formatted transcript. */
@@ -34,16 +29,12 @@ sealed class TranscriptBlock(val start: Double) {
         val text: String,
         val pieces: List<SpokenPiece>,
         val stamp: Boolean,
-        val music: Boolean,
         val name: String? = null,
         val who: Int? = null,
     ) : TranscriptBlock(start)
 
-    /** A long instrumental/music gap (>= 8 s). */
+    /** A long stretch with no words (8 s or more): music, most likely. */
     class Music(start: Double) : TranscriptBlock(start)
-
-    /** A skipped ad/sponsor/plug section. */
-    class Cut(val skip: Skip, val text: String) : TranscriptBlock(skip.start)
 }
 
 internal object TranscriptFormat {
@@ -94,37 +85,27 @@ internal object TranscriptFormat {
         return core.last() in charArrayOf(',', ';', ':', '—', '–')
     }
 
-    /**
-     * Raw transcription piece before paragraph stitching: already split on internal sentence boundaries
-     * (using exact [TimedWord]s when available, otherwise proportional character-length timing).
-     */
+    /** A transcript line's piece before paragraph stitching, already split at sentence ends, timed by its share of the line. */
     private data class Atom(
         val start: Double,
         val end: Double,
         val text: String,
-        val music: Boolean,
         val speakerId: Int?,
         val speakerName: String?,
-        val words: List<TimedWord>?,
     )
 
-    /** Split one raw [Line] at any internal sentence ends so paragraphs never break mid-sentence. */
-    private fun splitLineIntoAtoms(
-        line: Line,
-        ownWords: List<TimedWord>?,
-        music: Boolean,
-    ): List<Atom> {
+    /** Split one [Line] at any sentence ends inside it, so paragraphs never break mid-sentence. */
+    private fun splitLineIntoAtoms(line: com.slowpixels.compactcast.model.Line): List<Atom> {
         val cleaned = line.text.trim().replace(whitespace, " ")
         if (cleaned.isEmpty()) return emptyList()
         val tokens = cleaned.split(' ')
-        val matchedWords = ownWords?.takeIf { it.size == tokens.size }
 
         val breakIndices = mutableListOf<Int>()
         for (i in 0 until tokens.lastIndex) {
             if (endsSentence(tokens[i])) breakIndices += i
         }
         if (breakIndices.isEmpty()) {
-            return listOf(Atom(line.start, maxOf(line.end, line.start + 0.01), cleaned, music, null, null, matchedWords))
+            return listOf(Atom(line.start, maxOf(line.end, line.start + 0.01), cleaned, null, null))
         }
 
         val totalChars = cleaned.length.coerceAtLeast(1)
@@ -136,21 +117,11 @@ internal object TranscriptFormat {
         for (endIdx in ends) {
             val partTokens = tokens.subList(from, endIdx + 1)
             val partText = partTokens.joinToString(" ")
-            val partStart: Double
-            val partEnd: Double
-            val partWords: List<TimedWord>?
-            if (matchedWords != null) {
-                partWords = matchedWords.subList(from, endIdx + 1)
-                partStart = if (from == 0) line.start else partWords.first().start
-                partEnd = maxOf(partWords.last().end, partStart + 0.01)
-            } else {
-                partWords = null
-                val startFrac = charCursor.toDouble() / totalChars
-                val endFrac = (charCursor + partText.length).coerceAtMost(totalChars).toDouble() / totalChars
-                partStart = line.start + duration * startFrac
-                partEnd = maxOf(partStart + 0.01, line.start + duration * endFrac)
-            }
-            out += Atom(partStart, partEnd, partText, music, null, null, partWords)
+            val startFrac = charCursor.toDouble() / totalChars
+            val endFrac = (charCursor + partText.length).coerceAtMost(totalChars).toDouble() / totalChars
+            val partStart = line.start + duration * startFrac
+            val partEnd = maxOf(partStart + 0.01, line.start + duration * endFrac)
+            out += Atom(partStart, partEnd, partText, null, null)
             charCursor += partText.length + 1
             from = endIdx + 1
         }
@@ -158,27 +129,20 @@ internal object TranscriptFormat {
     }
 
     /**
-     * Build calm, readable transcript blocks from [analysis], skipped [skips], and [chapters].
-     * Stitches mid-sentence Whisper/caption chunks into natural 2-5 line paragraphs, adds inline chapter headings,
-     * places speaker labels and minute marks cleanly on paragraph boundaries, and preserves cuts and music gaps.
+     * Calm, readable transcript blocks from a show's [published] transcript: caption chunks stitched into natural 2-5
+     * line paragraphs, speaker labels on paragraph boundaries, and, while it [follows] the sound, the [chapters] as
+     * headings, minute marks and long wordless stretches. A transcript that doesn't follow (timed to another copy of the
+     * sound) is only paragraphs, to read; one with no times at all is its own paragraphs as they are.
      */
-    fun build(
-        analysis: Analysis,
-        skips: List<Skip>,
-        chapters: List<Chapter>,
-        transcript: List<Line> = analysis.transcript,
-        clean: Boolean = false,
-        godsName: Boolean = false,
-    ): List<TranscriptBlock> {
-        if (transcript.isEmpty()) return emptyList()
-        val music = analysis.segments.filter { it.kind == "themeSong" }
-        val cuts = skips.sortedBy { it.start }
-        val turns = analysis.turns.sortedBy { it.start }
-        val sortedChapters = chapters.sortedBy { it.start }
-        val timedWords = analysis.wordTimings?.sortedBy { it.start }
+    fun build(published: Published, chapters: List<Chapter>, follows: Boolean): List<TranscriptBlock> {
+        val transcript = published.transcript
+        if (transcript.isEmpty()) return published.reading.mapIndexed { i, text ->
+            TranscriptBlock.Paragraph(i.toDouble(), i.toDouble(), text, emptyList(), stamp = false)
+        }
+        val turns = published.turns.sortedBy { it.start }
+        val sortedChapters = if (follows) chapters.sortedBy { it.start } else emptyList()
 
         var turnIdx = -1
-        var wordIdx = 0
         var chapterIdx = 0
         var lastStamp = Double.NEGATIVE_INFINITY
         var lastLineEnd = 0.0
@@ -193,40 +157,18 @@ internal object TranscriptFormat {
             if (buf.isEmpty()) return
             val first = buf.first()
             val last = buf.last()
-            val atomTexts: List<String> = if (!clean) {
-                buf.map { it.text }
-            } else {
-                val tokenCounts = buf.map { it.text.count { ch -> ch == ' ' } + 1 }
-                val censored = Profanity.censor(buf.joinToString(" ") { it.text }, godsName)
-                val tokens = censored.split(' ')
-                if (tokens.size == tokenCounts.sum()) {
-                    var cursor = 0
-                    tokenCounts.map { n ->
-                        val slice = tokens.subList(cursor, cursor + n).joinToString(" ")
-                        cursor += n
-                        slice
-                    }
-                } else {
-                    buf.map { Profanity.censor(it.text, godsName) }
-                }
-            }
             val sb = StringBuilder(bufChars + buf.size)
             val pieces = ArrayList<SpokenPiece>(buf.size)
-            var hasMusic = false
-            for (idx in buf.indices) {
-                val atom = buf[idx]
-                val text = atomTexts[idx]
+            for (atom in buf) {
                 if (sb.isNotEmpty()) sb.append(' ')
                 val cStart = sb.length
-                sb.append(text)
-                val cEnd = sb.length
-                if (atom.music) hasMusic = true
-                pieces += SpokenPiece(atom.start, atom.end, text, cStart, cEnd, atom.words)
+                sb.append(atom.text)
+                pieces += SpokenPiece(atom.start, atom.end, atom.text, cStart, sb.length)
             }
             val speakerId = first.speakerId
             val shownName = if (speakerId != null && speakerId != lastEmittedSpeaker) first.speakerName else null
             if (speakerId != null) lastEmittedSpeaker = speakerId
-            val stamp = first.start - lastStamp >= STAMP_INTERVAL_SECONDS
+            val stamp = follows && first.start - lastStamp >= STAMP_INTERVAL_SECONDS
             if (stamp) lastStamp = first.start
             out += TranscriptBlock.Paragraph(
                 start = first.start,
@@ -234,7 +176,6 @@ internal object TranscriptFormat {
                 text = sb.toString(),
                 pieces = pieces,
                 stamp = stamp,
-                music = hasMusic,
                 name = shownName,
                 who = speakerId,
             )
@@ -251,64 +192,23 @@ internal object TranscriptFormat {
             if (latestDue != null) {
                 flushParagraph()
                 out += TranscriptBlock.Heading(latestDue)
-                // Chapter heading already displays the time; avoid duplicating a minute stamp immediately below it.
+                // The chapter heading already shows the time; no minute mark straight under it.
                 lastStamp = latestDue.start
                 lastEmittedSpeaker = null
             }
         }
 
-        var k = 0
-        while (k < transcript.size) {
-            val line = transcript[k]
-            if (line.start - lastLineEnd >= MUSIC_GAP_SECONDS) {
+        for (line in transcript) {
+            if (follows && line.start - lastLineEnd >= MUSIC_GAP_SECONDS) {
                 flushParagraph()
                 out += TranscriptBlock.Music(lastLineEnd + 0.5)
                 lastEmittedSpeaker = null
             }
-            val mid = (line.start + line.end) / 2.0
-            val cut = cuts.firstOrNull { it.start <= mid && mid < it.end }
-            if (cut != null) {
-                flushParagraph()
-                val said = StringBuilder()
-                while (k < transcript.size && (transcript[k].start + transcript[k].end) / 2.0 < cut.end) {
-                    if (said.isNotEmpty()) said.append(' ')
-                    said.append(transcript[k].text)
-                    lastLineEnd = transcript[k].end
-                    k++
-                }
-                val cutText = said.toString().let { if (clean) Profanity.censor(it, godsName) else it }
-                out += TranscriptBlock.Cut(cut, cutText)
-                lastEmittedSpeaker = null
-                continue
-            }
-
-            val isMusic = music.any { it.start <= mid && mid < it.end }
-
-            var ownWords: List<TimedWord>? = null
-            if (timedWords != null) {
-                val nextStart = transcript.getOrNull(k + 1)?.start ?: Double.MAX_VALUE
-                val limit = minOf(line.end + 0.15, nextStart)
-                while (wordIdx < timedWords.size && timedWords[wordIdx].start < line.start - 0.15) wordIdx++
-                val startW = wordIdx
-                var endW = startW
-                while (endW < timedWords.size && timedWords[endW].start < limit) endW++
-                val slice = timedWords.subList(startW, endW)
-                val tokenCount = line.text.trim().split(whitespace).count { it.isNotEmpty() }
-                ownWords = when {
-                    slice.size == tokenCount -> slice
-                    slice.size > tokenCount -> slice.filter { (it.start + it.end) / 2.0 in (line.start - 0.02)..(line.end + 0.02) }
-                        .takeIf { it.size == tokenCount }
-                    else -> null
-                }
-                wordIdx = endW
-            }
-
-            val atoms = splitLineIntoAtoms(line, ownWords, isMusic)
-            for (rawAtom in atoms) {
+            for (rawAtom in splitLineIntoAtoms(line)) {
                 // Per-atom turn lookup so sentence-level speaker turns land on the exact sentence.
                 while (turnIdx >= 0 && turns[turnIdx].start > rawAtom.start + 0.01) turnIdx--
                 while (turnIdx + 1 < turns.size && turns[turnIdx + 1].start <= rawAtom.start + 0.01) turnIdx++
-                val speaker = turns.getOrNull(turnIdx)?.let { t -> analysis.speakers.firstOrNull { it.id == t.speaker } }
+                val speaker = turns.getOrNull(turnIdx)?.let { t -> published.speakers.firstOrNull { it.id == t.speaker } }
                 val speakerName = speaker?.let { s -> labels.getOrPut(s.id) { speakerLabel(s) } }
                 val atom = rawAtom.copy(speakerId = speaker?.id, speakerName = speakerName)
                 emitDueChapterBefore(atom.start)
@@ -335,7 +235,6 @@ internal object TranscriptFormat {
                 bufChars += atom.text.length
             }
             lastLineEnd = line.end
-            k++
         }
         flushParagraph()
         return out
@@ -343,7 +242,7 @@ internal object TranscriptFormat {
 
     /**
      * Index of the currently active playable block in [blocks] at playback time [now].
-     * Skips non-playable [TranscriptBlock.Heading] rows so the focus indicator always lands on speech, music, or a cut.
+     * Skips non-playable [TranscriptBlock.Heading] rows so the focus indicator always lands on speech or music.
      */
     fun currentPlayableIndex(blocks: List<TranscriptBlock>, now: Double): Int {
         if (blocks.isEmpty()) return -1
@@ -376,23 +275,18 @@ internal object TranscriptFormat {
                 }
                 break
             }
-            // Inside this piece: highlight word-by-word using TimedWords when present, else char-weighted estimate.
+            // Inside this piece: word by word, each word's time estimated from its share of the piece's letters.
             val pieceTokens = piece.text.split(' ')
-            val timed = piece.words
-            val spokenWords = if (timed != null && timed.size == pieceTokens.size) {
-                timed.takeWhile { it.start <= now + 0.04 }.size.coerceAtLeast(1)
-            } else {
-                val share = ((now - piece.start) / maxOf(0.15, piece.end - piece.start)).coerceIn(0.0, 1.0)
-                val targetChars = (piece.text.length * share).roundToInt()
-                var acc = 0
-                var words = 0
-                for (w in pieceTokens) {
-                    words++
-                    acc += w.length + 1
-                    if (acc >= targetChars) break
-                }
-                words.coerceAtLeast(1)
+            val share = ((now - piece.start) / maxOf(0.15, piece.end - piece.start)).coerceIn(0.0, 1.0)
+            val targetChars = (piece.text.length * share).roundToInt()
+            var acc = 0
+            var spokenWords = 0
+            for (w in pieceTokens) {
+                spokenWords++
+                acc += w.length + 1
+                if (acc >= targetChars) break
             }
+            spokenWords = spokenWords.coerceAtLeast(1)
             var inside = 0
             for (i in 0 until spokenWords.coerceAtMost(pieceTokens.size)) {
                 if (i > 0) inside += 1

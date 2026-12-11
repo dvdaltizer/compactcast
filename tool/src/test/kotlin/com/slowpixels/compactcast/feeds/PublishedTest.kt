@@ -82,4 +82,17 @@ class PublishedTest {
         assertEquals(listOf("José", "René", "Łukasz"), parsed.speakers.map { it.label })
         assertEquals(listOf(0.0 to 1, 2.0 to 2, 4.0 to 3), parsed.turns.map { it.start to it.speaker })
     }
+
+    @Test fun plainTextAndWebPagesAreKeptToRead() {
+        val words = (1..6).joinToString("\n") { "Paragraph $it of the episode, with enough words in it to be read as part of a transcript." }
+        assertEquals(6, PublishedTranscript.reading(words, html = false).size)
+        val page = "<html><head><title>x</title></head><body><nav>Home | Shows</nav>" +
+            (1..6).joinToString("") { "<p>Paragraph $it of the episode, with enough words in it to be read as part of a transcript.</p>" } +
+            "<footer>Copyright</footer><script>var a = 1;</script></body></html>"
+        val read = PublishedTranscript.reading(page, html = true)
+        assertEquals(6, read.size)
+        assertTrue(read.none { "Home" in it || "Copyright" in it || "var a" in it })
+        // Too little to be a transcript.
+        assertTrue(PublishedTranscript.reading("Just a line.\nAnd another.", html = false).isEmpty())
+    }
 }

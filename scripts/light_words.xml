@@ -4,29 +4,12 @@
   here replaces the Kompakt's). scripts/make_words.py reads this after the Kompakt's files.
 -->
 <resources>
-    <!-- An episode needs a transcript and only Groq can make one on the Light Phone (no on-phone recognizer). -->
-    <string name="work_error_add_groq_key">Add your free Groq key in Settings › AI editing.</string>
 
-    <!-- The Kompakt's, changed for the Light Phone: no ChatGPT sign-in here, Add is at the foot, and playlists are added from an episode's page. -->
-    <string name="home_welcome_ai_needs">Skips the bits you\'d skip anyway and adds chapters. Needs two free keys: Gemini and Groq.</string>
     <string name="home_empty_add">Add a podcast with + at the foot.</string>
     <string name="home_also_playlist_none">Make one first: open an episode, then tap Add to a playlist.</string>
     <string name="home_playlist_empty">Empty. Open an episode, then tap Add to a playlist.</string>
 
-    <!-- The iPhone's question before anything goes to an AI service (iphone_words.json, Dec 4). -->
-    <string name="settings_ai_ask_title">Send to %1$s?</string>
-    <string name="settings_ai_ask_title_two">Send to %1$s and %2$s?</string>
-    <string name="settings_ai_ask_editor">To edit episodes, CompactCast will send %1$s each one\'s transcript, titles, show notes and chapters, your instructions and the words of your snips, using your own key.</string>
-    <string name="settings_ai_ask_groq">To turn speech into text, CompactCast will send %1$s the audio of episodes that need a transcript, using your own key.</string>
-    <string name="settings_ai_ask_not_now">Not now</string>
 
-    <!-- AI editing on the Light Phone: one line before the rows while nothing is set up. -->
-    <string name="light_ai_intro">Two free keys set it up: Gemini decides the cuts and chapters, Groq turns speech into text. Scan the setup code, or type each key.</string>
-    <!-- The two rows of AI editing, named by what they do. -->
-    <string name="light_gemini_editor">Gemini editor</string>
-    <string name="light_groq_transcription">Groq transcription</string>
-    <!-- Under a key's field while there's none. -->
-    <string name="light_key_tap_to_type">Tap to type it</string>
 
     <!-- Settings › Display: the page dark or light. -->
     <string name="light_page">Page</string>
@@ -57,14 +40,8 @@
     <!-- About's line under who made it. -->
     <string name="light_about_credits">Made with love for the Light Phone. Luke 11:9.</string>
 
-    <!-- Shown when Save is pressed on a key box with nothing (or almost nothing) in it. -->
-    <string name="light_key_empty">Nothing typed yet</string>
 
-    <!-- Shown, before anything is sent, when a Groq key (starts gsk_) is put in the Gemini key box. -->
-    <string name="light_key_is_groq">That\'s a Groq key. It goes under Groq transcription.</string>
 
-    <!-- Shown, before anything is sent, when a Gemini key (starts AQ. or AIza) is put in the Groq key box. -->
-    <string name="light_key_is_gemini">That\'s a Gemini key. It goes under Gemini editor.</string>
 
     <!-- Accessibility label for the player's timeline scrubber. -->
     <string name="light_timeline">Playback timeline</string>
@@ -73,31 +50,17 @@
     <string name="light_selected">Selected</string>
     <string name="light_not_selected">Not selected</string>
 
-    <!-- Episode screen Clean listening badge when muted count includes God's name in vain. -->
-    <plurals name="light_words_muted">
-        <item quantity="one">%1$s word muted</item>
-        <item quantity="other">%1$s words muted</item>
-    </plurals>
 
     <!-- Settings › About › Privacy: clear offline disclosure of what stays on the phone and what leaves it (Light's Tool Library Guidelines). -->
     <string name="light_privacy_title">Privacy</string>
-    <string name="light_privacy_summary">No accounts, ads, analytics, or tracking. Your shows, downloads, transcripts, snips, and keys stay on this Light Phone.</string>
+    <string name="light_privacy_summary">No accounts, analytics or tracking. Your shows and downloads stay on this Light Phone.</string>
     <string name="light_privacy_network_heading">What leaves this phone</string>
     <string name="light_privacy_apple">Podcast search sends your search words and country to Apple\'s podcast directory.</string>
-    <string name="light_privacy_feeds">Following and playing shows connects directly to each podcast\'s own server for feeds and audio.</string>
-    <string name="light_privacy_ai">AI editing is optional and off until you add your own keys and allow each service. With keys saved, Groq transcribes audio and Gemini reads the transcript to find cuts and chapters. Nothing goes to Slow Pixels.</string>
-    <string name="light_privacy_camera">The camera is used only when you open Scan setup QR to read keys from slowpixels.com/setup. Nothing is saved or sent.</string>
+    <string name="light_privacy_feeds">Following and playing shows connects directly to each podcast\'s own server for its feed, audio, chapters and transcripts.</string>
 
     <!-- Feedback after following a show when new episodes aren't downloaded or edited automatically. %1$s: show title. -->
     <string name="light_following">Following %1$s.</string>
 
-    <!-- Subscribing to a Christian podcast: asks to confirm before applying defaults. -->
-    <string name="light_christian_ask_title">Christian podcast?</string>
-    <string name="light_christian_ask_intro">Is %1$s a Christian podcast? Turning this on sets these defaults for this show:</string>
-    <string name="light_christian_ask_readings">Bible readings</string>
-    <string name="light_christian_ask_readings_detail">Scripture appears on screen while it\'s read</string>
-    <string name="light_yes">Yes</string>
-    <string name="light_no">No</string>
 
     <!-- Settings › Display: artwork and grid sizing (Small / Medium / Large). -->
     <string name="light_display_size">Artwork size</string>
@@ -108,8 +71,20 @@
     <!-- Settings' search: other words someone might type for a setting. Searched only, never shown. -->
     <string name="search_words_voice_boost">louder volume quiet</string>
     <string name="search_words_light_page">dark light theme black white</string>
-    <string name="search_words_light_privacy">data tracking policy network gemini groq</string>
-    <!-- The Kompakt's, with what each key is for on the Light Phone. -->
-    <string name="search_words_gemini_key">google api editor</string>
-    <string name="search_words_groq_key">api transcription</string>
+    <string name="search_words_light_privacy">data tracking policy network</string>
+    <!-- A plain podcast player (1.0.1): the words it needs that the Kompakt says another way. -->
+    <!-- The player's More list: the episode's own page. -->
+    <string name="light_episode_details">Notes and details</string>
+    <!-- Settings › My Feed's summary line when Hide explicit episodes is on. -->
+    <string name="light_explicit_hidden">Explicit hidden</string>
+    <!-- My Feed's groups, with Group by status on: still downloading, and new ones not downloaded. -->
+    <string name="light_group_downloading">Downloading</string>
+    <string name="light_group_not_downloaded">Not downloaded</string>
+    <!-- An episode's row and page after its download failed three times. -->
+    <string name="light_couldnt_download">Couldn\'t download</string>
+    <!-- The delete question's line: nothing but the download goes. -->
+    <plurals name="home_delete_sheet_detail">
+        <item quantity="one">Its download is removed</item>
+        <item quantity="other">Their downloads are removed</item>
+    </plurals>
 </resources>

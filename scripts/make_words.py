@@ -6,7 +6,8 @@ strings (android/app/src/main/res/values/strings_*.xml in the Clearcast project)
 
     python3 scripts/make_words.py [path to the Clearcast project]
 
-Every sentence a listener sees is named here, so the other eight languages can follow later by the same names.
+Every sentence a listener sees is named here, so the other eight languages can follow later by the same names. Only
+the sentences the tool's own Kotlin names (S.x, P.x) are written: the Kompakt says a good deal this tool doesn't.
 """
 import os
 import re
@@ -52,6 +53,19 @@ def read(path, strings, plurals):
             plurals[name] = (forms.get("one", forms.get("other", "")), forms.get("other", ""))
 
 
+def used():
+    """The names the tool's Kotlin asks for, apart from Txt.kt itself."""
+    src = os.path.join(REPO, "tool/src")
+    s, p = set(), set()
+    for root, _, files in os.walk(src):
+        for f in files:
+            if f.endswith(".kt") and f != "Txt.kt":
+                text = open(os.path.join(root, f), encoding="utf-8").read()
+                s |= set(re.findall(r"\bS\.([a-z][a-z0-9_]*)", text))
+                p |= set(re.findall(r"\bP\.([a-z][a-z0-9_]*)", text))
+    return s, p
+
+
 def kt(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t").replace("$", "\\$") + '"'
 
@@ -64,7 +78,11 @@ def main():
     kompakt = len(strings) + len(plurals)
     if os.path.exists(LIGHT):
         read(LIGHT, strings, plurals)
-    s_names, p_names = sorted(strings), sorted(plurals)
+    used_s, used_p = used()
+    missing = sorted((used_s - set(strings)) | (used_p - set(plurals)))
+    if missing:
+        sys.exit("No words for: " + ", ".join(missing))
+    s_names, p_names = sorted(used_s), sorted(used_p)
     lines = [
         "// Made by scripts/make_words.py from the Kompakt app's English words and scripts/light_words.xml. Don't edit.",
         "package com.slowpixels.compactcast",
@@ -90,7 +108,7 @@ def main():
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
-    print(f"{len(s_names)} sentences, {len(p_names)} with a number ({kompakt} from the Kompakt) -> {os.path.relpath(OUT, REPO)}")
+    print(f"{len(s_names)} sentences, {len(p_names)} with a number (of {kompakt} the Kompakt has) -> {os.path.relpath(OUT, REPO)}")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * A short line after a tap ("Marked played", "Skipped sponsor", "Deleted" with Undo), as the Kompakt's banner: it sits
+ * A short line after a tap ("Marked played", "Skipped intro", "Deleted" with Undo), as the Kompakt's banner: it sits
  * just above the foot of the screen for a few seconds ([Band] in Page.kt), with at most one word to tap on its right.
  * Undo offers wait their turn, and their time starts only once they show (the Kompakt's [FeedbackQueue]).
  */

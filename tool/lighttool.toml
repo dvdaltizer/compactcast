@@ -1,14 +1,14 @@
 [tool]
 id = "com.slowpixels.compactcast"
 label = "CompactCast"
-versionCode = 1
-versionName = "1.0.0"
-permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.WAKE_LOCK", "android.permission.CAMERA"]
+versionCode = 2
+versionName = "1.1.0"
+permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.WAKE_LOCK"]
 # detached-audio: episodes play on with the phone locked, with the lock screen's controls. tool-manager-provider: OPML
 # files of shows can be put on the phone, and taken off it, with Light's Tool Manager on a computer.
 # cleartext-http: some podcasts still publish their feed or their audio at a plain http:// address, or redirect to
 # one (older hosts, some broadcasters), and Android refuses those by default. Nothing of the listener's goes over it:
-# only a show's public feed and audio are fetched; the AI services are reached over https only.
+# only a show's public feed, audio, chapters and transcript are fetched.
 capabilities = ["detached-audio", "tool-manager-provider", "cleartext-http"]
 # for the LightOS emulator, use the line below and build with -DlightSdk.allowAltServerPackage=true
 # serverPackage = "com.thelightphone.sdk.emulator"

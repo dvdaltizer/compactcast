@@ -15,27 +15,64 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * A transcript a show publishes with its episodes (Podcasting 2.0 podcast:transcript), as in
- * ClearcastKit's PublishedTranscript.swift. Only timed formats are usable: HTML and plain text
- * have no timestamps (TWiT's links, for example, go to an article).
+ * A transcript a show publishes with its episodes (Podcasting 2.0 podcast:transcript), as in ClearcastKit's
+ * PublishedTranscript.swift. A timed one (JSON, WebVTT, SRT) can follow along as the episode plays; plain text or a web
+ * page has no times, and is kept to read.
  */
 object PublishedTranscript {
-    // "text/vtt; charset=utf-8" is text/vtt (review 8.15).
-    private fun rank(type: String): Int? = when (type.substringBefore(';').trim().lowercase()) {
+    // "text/vtt; charset=utf-8" is text/vtt.
+    private fun type(t: String) = t.substringBefore(';').trim().lowercase()
+
+    private fun rank(type: String): Int? = when (type(type)) {
         "application/json", "application/json+transcript" -> 0
         "text/vtt" -> 1
         "application/x-subrip", "application/srt", "text/srt" -> 2
         else -> null
     }
 
-    /** Downloads and reads the best timed transcript among [links]; null when none works. */
-    fun fetch(links: List<TranscriptLink>): List<Line>? {
+    /** Untimed: plain text first, then a web page. */
+    private fun readingRank(type: String): Int? = when (type(type)) {
+        "text/plain" -> 0
+        "text/html" -> 1
+        else -> null
+    }
+
+    /**
+     * The best transcript among [links]: a timed one if any can be read, else one to read. Speakers named in it
+     * ("Marco: …") become the transcript's speakers. Empty when none can be read.
+     */
+    fun fetch(links: List<TranscriptLink>): Published {
         for (link in links.filter { rank(it.type) != null }.sortedBy { rank(it.type) }) {
             val text = runCatching { Net.getText(link.url) }.getOrNull() ?: continue
             val lines = runCatching { parse(text, link.type) }.getOrDefault(emptyList())
-            if (lines.size >= 5) return lines
+            if (lines.size >= 5) return withSpeakers(Published(transcript = lines))
         }
-        return null
+        for (link in links.filter { readingRank(it.type) != null }.sortedBy { readingRank(it.type) }) {
+            val text = runCatching { Net.getText(link.url) }.getOrNull() ?: continue
+            val paragraphs = reading(text, html = readingRank(link.type) == 1)
+            if (paragraphs.isNotEmpty()) return Published(reading = paragraphs)
+        }
+        return Published()
+    }
+
+    private val pageFurniture = listOf("script", "style", "nav", "header", "footer", "form", "aside", "noscript", "svg")
+        .map { Regex("(?is)<$it\\b[^>]*>.*?</$it>") }
+    private val bodyStart = Regex("(?i)<body[^>]*>")
+
+    /**
+     * Plain text or a web page as paragraphs to read. A page's own furniture (its menus, scripts and footer) is left out
+     * as far as its markup says what it is. Empty unless there are at least five paragraphs and 400 characters of
+     * words: less is not a transcript.
+     */
+    internal fun reading(text: String, html: Boolean): List<String> {
+        var s = text
+        if (html) {
+            bodyStart.find(s)?.let { s = s.substring(it.range.last + 1) }
+            for (r in pageFurniture) s = s.replace(r, " ")
+            s = Html.plain(s)
+        }
+        val paragraphs = s.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return if (paragraphs.size >= 5 && paragraphs.sumOf { it.length } >= 400) paragraphs else emptyList()
     }
 
     fun parse(text: String, type: String): List<Line> = when (rank(type)) {
@@ -119,8 +156,8 @@ object PublishedTranscript {
 
     /**
      * Lines labeled "Name: …" (most of them, so a stray "Note:" isn't taken for a name) become plain lines and
-     * speaker turns, so the transcript shows a name once where the speaker changes, as it does the AI's. Numbered
-     * labels have no name, so they read Speaker 1, 2… in order of appearance and can be renamed.
+     * speaker turns, so the transcript shows a name once where the speaker changes. Numbered labels have no name, so
+     * they read Speaker 1, 2… in order of appearance.
      */
     fun withSpeakers(p: Published): Published {
         if (p.speakers.isNotEmpty() || p.transcript.isEmpty()) return p
@@ -147,8 +184,9 @@ object PublishedTranscript {
     }
 
     /**
-     * The show's transcript fits this audio only if it covers the same length. Ads inserted into
-     * a download shift every later timestamp, and usually make the file longer than the transcript.
+     * The show's transcript fits this audio only if it covers the same length: then it can follow along. Sound some
+     * shows put into each download (different every time) shifts every later timestamp, and makes the file longer than
+     * the transcript; then it's there to read, not to follow.
      */
     fun fits(lines: List<Line>, duration: Double): Boolean {
         val last = lines.maxOfOrNull { it.end } ?: return false

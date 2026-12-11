@@ -46,7 +46,7 @@ import com.slowpixels.compactcast.Cast
 import com.slowpixels.compactcast.P
 import com.slowpixels.compactcast.S
 import com.slowpixels.compactcast.Words
-import com.slowpixels.compactcast.edit.WorkService
+import com.slowpixels.compactcast.Downloads
 import com.slowpixels.compactcast.feeds.Net
 import com.slowpixels.compactcast.model.Clock
 import com.slowpixels.compactcast.model.Episode
@@ -83,32 +83,28 @@ fun longDate(ms: Long): String =
     if (System.currentTimeMillis() - ms < 300L * 86_400_000) shortDate(ms)
     else SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(ms))
 
-/** An edit waiting to try again: until Gemini's free daily allowance resets, or a quiet retry in a few minutes. */
-private fun waitingText(s: com.slowpixels.compactcast.model.EditState) =
-    if (s.message == com.slowpixels.compactcast.edit.Gemini.DAILY_LIMIT) Words.of(S.home_wait_daily_limit) else Words.of(S.home_trying_again_soon)
+/** Where an episode waiting to be downloaded is: for Wi-Fi, to be tried again, next, or its place in line. */
+private fun waiting(e: Episode, next: Int, inLine: Int): String = when {
+    (e.retryAt ?: 0) > System.currentTimeMillis() -> Words.of(S.home_trying_again_soon)
+    Downloads.heldForWifi(e) -> Words.of(S.home_waiting_wifi)
+    else -> Downloads.queue(Cast.lib).indexOfFirst { it.id == e.id }.let { i -> if (i <= 0) Words.of(next) else Words.of(inLine, ordinal(i + 1)) }
+}
 
-/** "6 cuts · 12 chapters · 1 h 10 min", or what the editor is doing. [withSaved] false where time saved is shown apart. */
-fun status(e: Episode, withSaved: Boolean = true): String {
+/** How long it is, or how long is left once it's started. */
+private fun length(e: Episode): String? =
+    if (e.isInProgress) e.remaining?.let { Words.of(S.home_time_left, Clock.minutes(it)) } else e.duration?.let { Clock.minutes(it) }
+
+/** An episode's page: what's happening to it, or how long it is and whether it's downloaded. */
+fun status(e: Episode): String {
     val s = e.state
-    val length = (if (e.isInProgress) e.remaining else e.duration)?.let { if (e.isInProgress) Words.of(S.home_time_left, Clock.minutes(it)) else Clock.minutes(it) }
     return when (s.kind) {
-        "queued" -> if ((e.retryAt ?: 0) > System.currentTimeMillis()) waitingText(s)
-        else if (WorkService.heldForWifi(e)) Words.of(S.home_waiting_wifi) else {
-            val i = WorkService.queue(Cast.lib).indexOfFirst { it.id == e.id }
-            if (i <= 0) Words.of(S.home_waiting_next) else Words.of(S.home_waiting_in_line, ordinal(i + 1))
-        }
+        "queued" -> waiting(e, S.home_up_next, S.home_waiting_in_line)
         "running" -> listOfNotNull(
-            if (s.progress >= 0) Words.of(S.home_step_percent, s.stepText, (s.progress * 100).toInt()) else s.stepText,
+            Words.of(S.home_downloading_percent, (s.progress.coerceIn(0.0, 1.0) * 100).toInt()),
             if (s.eta > 0) Words.of(S.home_about_left, Clock.minutes(maxOf(60.0, s.eta))) else null,
         ).joinToString(" · ")
-        "done" -> listOfNotNull(
-            if (withSaved) savedText(e) else null,
-            if (s.cuts > 0) Words.many(P.home_cuts_count, s.cuts, Words.number(s.cuts))
-            else when (WorkService.modeNow(e)) { "asIs" -> Words.of(S.home_mode_as_is); "chapters", "transcript" -> null; else -> Words.of(S.home_no_cuts) },
-            if (s.chapters > 0) Words.many(P.home_chapters_count, s.chapters, Words.number(s.chapters)) else null, length,
-        ).joinToString(" · ")
-        "failed" -> s.messageText
-        else -> listOfNotNull(length, if (e.isDownloaded) Words.of(S.home_downloaded) else null).joinToString(" · ")
+        "failed" -> s.message.ifBlank { Words.of(S.light_couldnt_download) }
+        else -> listOfNotNull(length(e), if (e.isDownloaded) Words.of(S.home_downloaded) else null).joinToString(" · ")
     }
 }
 
@@ -128,51 +124,11 @@ private val hostedBy = Regex("(?i)\\s+(with|w/|hosted by|featuring)\\s+.*$")
 private val afterDash = Regex("\\s+[|–—-]\\s+.*$")
 
 /** The one short status for lists: what's happening to the episode, else how long it is. */
-fun brief(e: Episode): String {
-    val s = e.state
-    val mode = WorkService.modeNow(e)
-    return when (s.kind) {
-        "queued" -> if ((e.retryAt ?: 0) > System.currentTimeMillis()) waitingText(s)
-        else if (WorkService.heldForWifi(e)) Words.of(S.home_waiting_wifi) else {
-            val i = WorkService.queue(Cast.lib).indexOfFirst { it.id == e.id }
-            if (i <= 0) Words.of(S.home_up_next) else Words.of(S.home_in_line, ordinal(i + 1))
-        }
-        "running" -> {
-            val p = s.progress.coerceIn(0.0, 1.0)
-            val overall = when {
-                s.step.startsWith("Downloading") -> return Words.of(S.home_downloading_percent, (p * 100).toInt())
-                s.step.startsWith("Preparing") -> 0.05 + p * 0.65
-                s.step.startsWith("Transcribing with") || s.step.startsWith("Waiting") -> 0.7 + p * 0.15
-                s.step.startsWith("Editing") -> 0.9
-                else -> 0.03
-            }
-            Words.of(when (mode) {
-                "asIs" -> S.home_getting_percent; "chapters" -> S.home_adding_chapters_percent
-                "transcript" -> S.home_transcribing_percent; else -> S.home_editing_percent
-            }, (overall * 100).toInt())
-        }
-        "failed" -> Words.of(S.home_couldnt_finish)
-        "done" -> listOfNotNull(
-            savedText(e),
-            if (e.isInProgress) e.remaining?.let { Words.of(S.home_time_left, Clock.minutes(it)) } else e.duration?.let { Clock.minutes(it) },
-        ).joinToString(" · ")
-        else -> (if (e.isInProgress) e.remaining?.let { Words.of(S.home_time_left, Clock.minutes(it)) } else e.duration?.let { Clock.minutes(it) }) ?: ""
-    }
-}
-
-/** "Saves 8 min" for an edited episode. */
-fun savedText(e: Episode): String? {
-    var saved = e.state.savedSeconds
-    if (saved <= 0 && e.state.isDone) {
-        val rules = Cast.lib.podcast(e.podcastId)?.rules
-        val a = Cast.lib.analysisIfLoaded(e.id)
-        if (rules != null && a != null) saved = a.segments.filter { it.isSkipped(rules) }.sumOf { it.duration }
-    }
-    return when {
-        saved >= 60 -> Words.of(S.home_saves, Clock.minutes(saved))
-        saved > 0 -> Words.many(P.home_saves_seconds, saved.toInt(), Words.number(saved.toInt()))
-        else -> null
-    }
+fun brief(e: Episode): String = when (e.state.kind) {
+    "queued" -> waiting(e, S.home_up_next, S.home_in_line)
+    "running" -> Words.of(S.home_downloading_percent, (e.state.progress.coerceIn(0.0, 1.0) * 100).toInt())
+    "failed" -> Words.of(S.light_couldnt_download)
+    else -> length(e) ?: ""
 }
 
 /** "48 MB" or "1.2 GB". */
@@ -188,7 +144,7 @@ fun sizeText(bytes: Long): String = when {
 /**
  * One episode in a list, as Light's own lists show things: the show and day small and quiet, the title, what's happening
  * to it. On the right, circular PLAY or PAUSE so every episode plays immediately (streaming when not yet downloaded). A
- * tap on the row opens the episode's page for Edit with AI / Download / Stop editing.
+ * tap on the row opens the episode's page.
  */
 @Composable
 fun EpisodeRow(e: Episode, open: (String) -> Unit, play: () -> Unit, showPodcast: Boolean = true, showDay: Boolean = false, note: String? = null,

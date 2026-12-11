@@ -1,4 +1,4 @@
-package com.slowpixels.compactcast.edit
+package com.slowpixels.compactcast
 
 import com.slowpixels.compactcast.feeds.Connection
 import com.slowpixels.compactcast.feeds.Net
@@ -12,29 +12,25 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
-/** Download on Wi-Fi only: what waits, when it's picked and all the way through a transfer (David, Dec 8). */
+/** Download on Wi-Fi only: what waits, when it's picked and all the way through a download. */
 class WifiHoldTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    @Test fun offWifiADownloadOrAGroqUploadWaits() {
-        // Not downloaded yet: it waits, whoever transcribes.
-        assertTrue(WorkService.waitsForWifi(wifiOnly = true, wifi = false, downloaded = false, usesGroq = false))
-        assertTrue(WorkService.waitsForWifi(wifiOnly = true, wifi = false, downloaded = false, usesGroq = true))
-        // Downloaded, but its audio would go up to Groq: as big as the download.
-        assertTrue(WorkService.waitsForWifi(wifiOnly = true, wifi = false, downloaded = true, usesGroq = true))
+    @Test fun offWifiADownloadWaits() {
+        assertTrue(Downloads.waitsForWifi(wifiOnly = true, wifi = false, downloaded = false))
     }
 
     @Test fun nothingWaitsOnWifiOrWithTheSettingOff() {
-        for (downloaded in listOf(false, true)) for (groq in listOf(false, true)) {
-            assertFalse(WorkService.waitsForWifi(wifiOnly = true, wifi = true, downloaded = downloaded, usesGroq = groq))
-            assertFalse(WorkService.waitsForWifi(wifiOnly = false, wifi = false, downloaded = downloaded, usesGroq = groq))
-            assertFalse(WorkService.waitsForWifi(wifiOnly = false, wifi = true, downloaded = downloaded, usesGroq = groq))
+        for (downloaded in listOf(false, true)) {
+            assertFalse(Downloads.waitsForWifi(wifiOnly = true, wifi = true, downloaded = downloaded))
+            assertFalse(Downloads.waitsForWifi(wifiOnly = false, wifi = false, downloaded = downloaded))
+            assertFalse(Downloads.waitsForWifi(wifiOnly = false, wifi = true, downloaded = downloaded))
         }
     }
 
     @Test fun whatNeedsNoTransferIsNotHeld() {
-        // Downloaded, nothing to upload: nothing of an episode's size moves, so mobile data is no reason to wait.
-        assertFalse(WorkService.waitsForWifi(wifiOnly = true, wifi = false, downloaded = true, usesGroq = false))
+        // Downloaded: nothing of an episode's size moves, so mobile data is no reason to wait.
+        assertFalse(Downloads.waitsForWifi(wifiOnly = true, wifi = false, downloaded = true))
     }
 
     @Test fun untilThePhoneHasSaidItIsNotWifi() {

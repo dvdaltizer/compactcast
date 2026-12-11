@@ -1,6 +1,5 @@
 package com.slowpixels.compactcast
 
-import com.slowpixels.compactcast.edit.WorkService
 import com.thelightphone.sdk.LightJob
 import com.thelightphone.sdk.LightJobHandler
 import com.thelightphone.sdk.LightJobResult
@@ -10,8 +9,8 @@ import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.hours
 
 /**
- * Light's background jobs. A Light tool can't run a service of its own, so the edit queue runs in the tool's process
- * ([WorkService.kick]) and a job keeps that process awake while it does: Android keeps the phone awake and the tool
+ * Light's background jobs. A Light tool can't run a service of its own, so the downloads run in the tool's process
+ * ([Downloads.kick]) and a job keeps that process awake while they do: Android keeps the phone awake and the tool
  * alive while one of its jobs runs (Kid Timer's way). A job may run about ten minutes, so near eight it starts the other
  * one and lets go once that's running. A second job, every couple of hours, checks every show for new episodes, as the
  * Kompakt's RefreshWorker did, and picks up any retries that came due while the tool wasn't running.
@@ -25,7 +24,7 @@ object Jobs {
     /** One of the two keep-awake jobs is running. */
     @Volatile private var holding = false
 
-    /** The edit queue has work: a job keeps the tool awake until it's done. */
+    /** There's something to download: a job keeps the tool awake until it's done. */
     fun keepAwake() {
         if (holding) return
         val ctx = Cast.context ?: return
@@ -44,7 +43,7 @@ object Jobs {
         val began = System.currentTimeMillis()
         // Waiting for the queue to start counts as work: a kick may land just after this job does.
         delay(2_000)
-        while (WorkService.busy.value) {
+        while (Downloads.busy.value) {
             if (System.currentTimeMillis() - began > TURN_MS) {
                 // Hand over before Android ends this one: the next job overlaps it for a moment.
                 LightWork.enqueue(ctx, next)
@@ -63,9 +62,9 @@ object Jobs {
             Cast.lib.refreshAll()
             Cast.lib.cleanUp(keep = Cast.player.ui.value.episodeId)
         }.onFailure { com.slowpixels.compactcast.model.Problems.note("Refresh", it) }
-        WorkService.kick()
-        // Stays while the queue works, so what the refresh found is edited before Android lets the tool sleep.
-        while (WorkService.busy.value) delay(5_000)
+        Downloads.kick()
+        // Stays while the queue works, so what the refresh found is downloaded before Android lets the tool sleep.
+        while (Downloads.busy.value) delay(5_000)
         return LightJobResult.Success(outputFilePath = null, message = null)
     }
 }

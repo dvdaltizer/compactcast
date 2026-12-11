@@ -198,25 +198,9 @@ abstract class Page(sealed: SealedLightActivity) : SimpleLightScreen<Unit>(seale
             submitIcon = submitIcon,
         ) { result ->
             // After the editor has closed, not inside its own hand-back: the kit's built-in keyboard screen (used
-            // when LightOS has no keyboard app) goes back as soon as this returns, and a screen opened from here (the
-            // "Send to Gemini?" question after a key is typed) was the one that went (third pass).
+            // when LightOS has no keyboard app) goes back as soon as this returns, and a screen opened from here would
+            // be the one that went.
             if (result is LightTextEditResult.Submitted) android.os.Handler(android.os.Looper.getMainLooper()).post { onDone(result.text) }
-        }
-    }
-
-    /** Edits either global AI instructions (`id == null`) or a show's custom instructions through [editText]. */
-    fun editInstructions(id: String?) {
-        val current = if (id == null) Cast.settings.v.globalInstructions
-        else Cast.lib.podcast(id)?.rules?.customInstructions.orEmpty()
-        type(
-            title = Words.of(if (id == null) S.home_your_instructions else S.home_show_instructions),
-            initial = current,
-            submit = Words.of(S.common_save),
-            singleLine = false,
-        ) { typed ->
-            val text = typed.trim()
-            if (id == null) Cast.settings.update { it.copy(globalInstructions = text) }
-            else Cast.lib.updateRules(id) { it.copy(customInstructions = text) }
         }
     }
 
@@ -478,7 +462,7 @@ fun Band() {
     }
 }
 
-/** A screen that asks before doing something that can't be undone, or before anything is sent somewhere. */
+/** A screen that asks before doing something that can't be undone. */
 class AskScreen(
     sealed: SealedLightActivity,
     private val question: String,

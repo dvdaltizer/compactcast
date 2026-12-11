@@ -1,26 +1,19 @@
 package com.slowpixels.compactcast.model
 
 import java.io.File
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * What went wrong lately, kept on the phone for Settings › About › Report a problem: crashes, failed edits,
- * playback errors and setup that didn't take. Nothing leaves the phone unless the listener sends a report.
- * Keys, tokens, email addresses and web addresses are scrubbed on the way in, so a report never carries a key
- * or the shows someone listens to.
+ * What went wrong lately, kept on the phone and in the system log: crashes, failed downloads and playback errors.
+ * Nothing leaves the phone. Tokens, email addresses and web addresses are scrubbed on the way in, so the log never
+ * carries the shows someone listens to.
  */
 object Problems {
     private const val KEEP = 80
     private var file: File? = null
     private val lines = ArrayDeque<String>()
-    /** The listener's own keys, hidden word for word on top of the patterns in [scrub]. */
-    @Volatile var secrets: () -> List<String> = { emptyList() }
 
     /** Loads the saved problems and records any crash from now on (then lets Android close the app as usual). */
     fun install(dir: File) {
@@ -38,7 +31,6 @@ object Problems {
     /** Adds one problem: [what] happened, with [e]'s type and message and where in Clearcast's own code. */
     fun note(what: String, e: Throwable? = null, frames: Int = 3) {
         val f = file ?: return
-        val keys = runCatching { secrets() }.getOrDefault(emptyList())
         val entry = buildList {
             add(STAMP.get()!!.format(Date()) + " " + what + (e?.let { ": " + describe(it) } ?: ""))
             if (e != null) {
@@ -50,7 +42,7 @@ object Problems {
                     cause = cause.cause
                 }
             }
-        }.map { scrub(it, keys) }
+        }.map { scrub(it) }
         // Also in the system log, for a phone on a USB cable (already scrubbed).
         runCatching { android.util.Log.w("Clearcast", entry.joinToString("\n")) }
         synchronized(lines) {
@@ -74,24 +66,6 @@ object Problems {
         Unit
     }
 
-    /** Posts [report] as one form field. Throws when the form can't be reached or refuses it. */
-    fun send(url: String, field: String, report: String) {
-        val body = URLEncoder.encode(field, "UTF-8") + "=" + URLEncoder.encode(report, "UTF-8")
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.requestMethod = "POST"
-            c.doOutput = true
-            c.connectTimeout = 20_000
-            c.readTimeout = 20_000
-            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            c.setRequestProperty("Accept", "application/json")
-            c.outputStream.use { it.write(body.toByteArray()) }
-            if (c.responseCode !in 200..399) throw IOException("The report wasn't accepted (HTTP ${c.responseCode}).")
-        } finally {
-            c.disconnect()
-        }
-    }
-
     private fun describe(e: Throwable): String {
         val name = e.toString().substringBefore(':').substringAfterLast('.')
         val code = (e as? androidx.media3.common.PlaybackException)?.errorCodeName
@@ -112,23 +86,18 @@ object Problems {
             .map { "  at " + it.className.removePrefix("com.slowpixels.compactcast.") + "." + it.methodName + "(" + it.fileName + ":" + it.lineNumber + ")" }
     }
 
-    /**
-     * Hides anything private: the listener's keys word for word, anything shaped like a key or token, email
-     * addresses, and web addresses (apart from the AI services' own, which say which service failed).
-     */
-    fun scrub(text: String, secrets: List<String> = emptyList()): String {
+    /** Hides anything private: anything shaped like a key or token, email addresses, and web addresses. */
+    fun scrub(text: String): String {
         var t = text
-        for (s in secrets) if (s.length >= 8) t = t.replace(s, "[key]")
-        t = WEB.replace(t) { m -> if (SERVICES.any { m.groupValues[1].endsWith(it) }) "https://" + m.groupValues[1] + "/…" else "[web address]" }
+        t = WEB.replace(t, "[web address]")
         t = EMAIL.replace(t, "[email]")
         t = BEARER.replace(t, "Bearer [hidden]")
-        // Keys and tokens are long runs of letters and digits; long all-capital names (error codes) are kept.
+        // Tokens are long runs of letters and digits; long all-capital names (error codes) are kept.
         t = TOKEN.replace(t) { m -> if (m.value.any(Char::isDigit) && m.value.any(Char::isLetter)) "[hidden]" else m.value }
         return t
     }
 
-    private val SERVICES = listOf("groq.com", "googleapis.com", "openai.com", "chatgpt.com", "notion.com", "readwise.io")
-    private val WEB = Regex("""(?i)\b(?:https?|wss?)://([^/\s?#"'<>)]+)[^\s"'<>)]*""")
+    private val WEB = Regex("""(?i)\b(?:https?|wss?)://[^\s"'<>)]+""")
     private val EMAIL = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
     private val BEARER = Regex("""(?i)\bbearer\s+\S+""")
     private val TOKEN = Regex("""[A-Za-z0-9_\-]{24,}""")

@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,18 +27,13 @@ import com.slowpixels.compactcast.Cast
 import com.slowpixels.compactcast.P
 import com.slowpixels.compactcast.S
 import com.slowpixels.compactcast.Words
-import com.slowpixels.compactcast.edit.SnipWriter
 import com.slowpixels.compactcast.feeds.Directory
 import com.slowpixels.compactcast.feeds.Opml
 import com.slowpixels.compactcast.feeds.SearchResult
 import com.slowpixels.compactcast.model.Clock
-import com.slowpixels.compactcast.model.Line
-import com.slowpixels.compactcast.model.Profanity
 import com.slowpixels.compactcast.model.SearchFold
-import com.slowpixels.compactcast.model.Snip
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.ui.LightBarButton
-import com.thelightphone.sdk.ui.LightBottomBar
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
@@ -284,210 +277,5 @@ class AddToPlaylistScreen(sealed: SealedLightActivity, private val ids: List<Str
                 Cast.lib.addToPlaylist(pl.id, ids); Feedback.show(Words.of(S.home_added_to, pl.name)); goBack()
             }
         }
-    }
-}
-
-/** A snip in a list: its title, then where it's from. */
-@Composable
-fun SnipRow(s: Snip, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        Item(s.title.ifBlank { Words.of(S.snips_untitled) }, detail = "${shortShowName(s.showTitle)} · ${Clock.format(s.start)}", caps = false, detailLines = 1, onClick = onClick)
-        Dotted()
-    }
-}
-
-/** Every snip, newest first. */
-class SnipsScreen(sealed: SealedLightActivity) : Page(sealed) {
-    @Composable
-    override fun ColumnScope.Body() {
-        val snips by Cast.snips.all.collectAsState()
-        BackBar(Words.of(S.snips_title), back = { goBack() })
-        Hairline()
-        ScrollList(listPlace()) {
-            if (snips.isEmpty()) item { Note(Words.of(S.snips_none)) }
-            items(snips, key = { it.id }) { s -> SnipRow(s) { open { SnipScreen(it, s.id) } } }
-        }
-        Foot(null)
-    }
-}
-
-/** One snip: its title, the words, where it's from. Play it, change what it keeps, or delete it. */
-class SnipScreen(sealed: SealedLightActivity, private val id: String) : Page(sealed) {
-    @Composable
-    override fun ColumnScope.Body() {
-        val snips by Cast.snips.all.collectAsState()
-        val s = snips.firstOrNull { it.id == id }
-        if (s == null) { LaunchedEffect(this@SnipScreen) { goBack() }; return }
-        BackBar(Words.of(S.snips_edit_title), back = { goBack() },
-            right = LightBarButton.Text(Words.of(S.snips_edit).uppercase(), onClick = { open { SnipEditScreen(it, s.episodeId, s.end, s.id) } }))
-        Hairline()
-        Rows {
-            LightText(s.title.ifBlank { Words.of(S.snips_untitled) }, LightTextVariant.Heading, Modifier.padding(vertical = 0.5f.gridUnitsAsDp()))
-            LightText("${s.showTitle} · ${s.episodeTitle} · ${Clock.format(s.start)}", LightTextVariant.Fine, lighten = true)
-            if (s.summary.isNotBlank()) Note(s.summary, lighten = true)
-            Note("“${s.quote}”")
-        }
-        Foot(listOf(
-            LightBarButton.LightIcon(LightIcons.TRASH, onClick = { goBack(); Actions.deleteSnip(s) }, contentDescription = Words.of(S.common_delete)),
-            LightBarButton.Text(Words.of(S.common_play).uppercase(), onClick = { if (Actions.playSnip(s)) open { PlayerScreen(it) } }),
-            null,
-        ))
-    }
-}
-
-/**
- * Choosing what a snip keeps, by its words (as in Descript): the transcript around the moment you pressed Snip, the
- * chosen lines in full ink. It opens with a guess, which the AI narrows to the whole thought unless you've tapped
- * already. Tap a line outside the choice to stretch it there, inside to trim to it.
- */
-class SnipEditScreen(sealed: SealedLightActivity, private val episodeId: String, private val at: Double, private val snipId: String?) : Page(sealed) {
-    private var range by mutableStateOf<IntRange?>(null)
-    private var touched = false
-
-    @Composable
-    override fun ColumnScope.Body() {
-        val lib = Cast.lib
-        val e = lib.episode(episodeId)
-        if (e == null) { LaunchedEffect(this@SnipEditScreen) { goBack() }; return }
-        val p = lib.podcast(e.podcastId)
-        val old = snipId?.let { id -> Cast.snips.all.value.firstOrNull { it.id == id } }
-        val lines by produceState<List<Line>?>(null) {
-            value = withContext(Dispatchers.IO) {
-                val from = minOf(at - 150, old?.start ?: at)
-                lib.analysis(episodeId)?.transcript.orEmpty().filter { it.end > from && it.start < at + 25 }
-            }
-        }
-        BackBar(Words.of(S.snips_edit_title), back = { goBack() })
-        Hairline()
-        val l = lines
-        if (l == null) { Rows {}; return }
-        if (l.isEmpty()) { Rows { Note(Words.of(S.snips_edit_no_transcript)) }; return }
-        val clean = Actions.isClean(e)
-        val playing = l.indexOfLast { it.start <= at }.coerceAtLeast(0)
-        if (range == null) range = if (old != null) {
-            val a = l.indexOfFirst { it.end > old.start + 0.1 }.coerceAtLeast(0)
-            a..l.indexOfLast { it.start < old.end - 0.1 }.coerceAtLeast(a)
-        } else {
-            var first = playing
-            while (first > 0 && l[playing].end - l[first - 1].start <= 25) first--
-            first..playing
-        }
-        LaunchedEffect(this@SnipEditScreen) {
-            if (old != null) return@LaunchedEffect
-            val picked = SnipWriter.pick(l.map { it.text }, playing, p?.title ?: "", e.title)
-            if (picked != null && !touched) range = picked
-        }
-        val r = range!!
-        val list = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, r.first - 2))
-        ScrollList(list) {
-            item { Note(Words.of(S.snips_edit_help), lighten = true) }
-            itemsIndexed(l) { i, line ->
-                val text = if (clean) Profanity.censor(line.text, Cast.settings.v.muteGodsName) else line.text
-                Column(Modifier.fillMaxWidth().press({
-                    touched = true
-                    val (a, b) = range!!.first to range!!.last
-                    range = when {
-                        i < a -> i..b
-                        i > b -> a..i
-                        i == a && a < b -> (a + 1)..b
-                        i == b && a < b -> a..(b - 1)
-                        else -> range
-                    }
-                }).padding(vertical = 0.3f.gridUnitsAsDp())) {
-                    if (i == playing) LightText(Words.of(S.snips_edit_pressed), LightTextVariant.Detail, lighten = true)
-                    LightText(text, LightTextVariant.Paragraph, lighten = i !in r, underline = false, maxLines = 6, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        Band()
-        ownFoot()
-        LightBottomBar(listOf(LightBarButton.Text(Words.of(S.snips_edit_save).uppercase(), onClick = {
-            val chosen = l.subList(r.first, r.last + 1)
-            Actions.saveSnip(episodeId, chosen.first().start, chosen.last().end, chosen.joinToString(" ") { it.text }, snipId)
-            goBack()
-        })))
-    }
-}
-
-/**
- * Every passage of scripture read in this episode: tap a row to view/hold it on the player without interrupting audio
- * (when opened from [PlayerScreen]), or tap Play to jump to its start and hear it read aloud.
- */
-class ScriptureScreen(
-    sealed: SealedLightActivity,
-    private val onPick: ((Int, Boolean) -> Unit)? = null,
-) : Page(sealed) {
-    @Composable
-    override fun ColumnScope.Body() {
-        val ui by Cast.player.ui.collectAsState()
-        val data by Cast.lib.state.collectAsState()
-        val e = ui.episodeId?.let { data.episodes[it] }
-        if (e == null) { LaunchedEffect(this@ScriptureScreen) { goBack() }; return }
-        val p = data.podcasts.firstOrNull { it.id == e.podcastId }
-        val a = rememberShown(e)
-        val passages = remember(a, p?.rules?.scripture) {
-            if (p?.rules?.scripture == true) com.slowpixels.compactcast.model.Scripture.passages(a?.scripture.orEmpty())
-            else emptyList()
-        }
-        val now by rememberSmoothPosition(ui)
-        val currentIdx = passages.indexOfLast { it.start <= now + 0.5 }
-        val list = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, currentIdx - 1))
-        BackBar(Words.of(S.player_scripture_in_episode), back = { goBack() })
-        Hairline()
-        ScrollList(list) {
-            itemsIndexed(passages, key = { i, ps -> "passage:${ps.start}:$i" }) { k, ps ->
-                val playingHere = k == currentIdx && now <= ps.end + SCRIPTURE_LINGER
-                val detail = listOf(
-                    Clock.format(ps.start),
-                    ps.translation,
-                    if (ps.count > 1) Words.many(P.player_verses, ps.count, Words.number(ps.count)) else "",
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .press({
-                            if (onPick != null) {
-                                onPick.invoke(k, false)
-                            } else {
-                                Cast.player.seek(ps.start)
-                                if (!Cast.player.isPlaying) Cast.player.toggle()
-                            }
-                            goBack()
-                        })
-                        .padding(vertical = 0.65f.gridUnitsAsDp()),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 0.75f.gridUnitsAsDp())) {
-                        LightText(
-                            ps.reference,
-                            LightTextVariant.Subheading,
-                            underline = playingHere,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (detail.isNotBlank()) {
-                            LightText(
-                                detail,
-                                LightTextVariant.Fine,
-                                lighten = true,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    ActionPill(Words.of(S.common_play), compact = true) {
-                        if (onPick != null) {
-                            onPick.invoke(k, true)
-                        } else {
-                            Cast.player.seek(ps.start)
-                            if (!Cast.player.isPlaying) Cast.player.toggle()
-                        }
-                        goBack()
-                    }
-                }
-                Dotted()
-            }
-        }
-        Foot(null, player = false)
     }
 }

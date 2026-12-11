@@ -71,6 +71,17 @@ android {
     }
 }
 
+// The kit's QR scanner brings these in (a camera and Google's machine-learning reader), and this tool has no use for
+// either: no camera, nothing learned by machine. Left out, they can't be in the app at all.
+configurations.configureEach {
+    exclude(group = "com.google.mlkit")
+    exclude(group = "com.google.android.gms")
+    exclude(group = "com.google.firebase")
+    exclude(group = "com.google.android.datatransport")
+    exclude(group = "com.google.android.odml")
+    exclude(group = "androidx.camera")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(

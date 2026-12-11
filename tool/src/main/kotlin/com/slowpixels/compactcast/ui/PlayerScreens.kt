@@ -75,10 +75,9 @@ import com.slowpixels.compactcast.Cast
 import com.slowpixels.compactcast.P
 import com.slowpixels.compactcast.S
 import com.slowpixels.compactcast.Words
-import com.slowpixels.compactcast.model.Analysis
 import com.slowpixels.compactcast.model.Clock
 import com.slowpixels.compactcast.model.Episode
-import com.slowpixels.compactcast.model.Profanity
+import com.slowpixels.compactcast.model.Published
 import com.slowpixels.compactcast.play.PlayerHub
 import com.slowpixels.compactcast.play.Skip
 import com.thelightphone.sdk.SealedLightActivity
@@ -194,21 +193,30 @@ fun rememberSmoothPosition(ui: PlayerHub.Ui, everyMs: Long = 250L): State<Double
     return rememberUpdatedState(displayed)
 }
 
-/** The episode's edit, read off the main thread when it isn't in memory yet. */
+/** What the episode's show publishes with it (chapters, a transcript), read off the main thread when it isn't in memory yet. */
 @Composable
-fun rememberShown(e: Episode): Analysis? {
-    val version by Cast.lib.analysisVersion.collectAsState()
-    val a by produceState(Cast.lib.shownIfLoaded(e.id), e.id, version, e.localFile) {
-        value = withContext(Dispatchers.IO) { Cast.lib.shown(e.id) }
+fun rememberPublished(e: Episode): Published? {
+    val version by Cast.lib.publishedVersion.collectAsState()
+    val p by produceState(Cast.lib.publishedIfLoaded(e.id), e.id, version) {
+        value = withContext(Dispatchers.IO) { Cast.lib.published(e.id) }
     }
-    return a
+    return p
 }
+
+/**
+ * Whether a show's timed transcript follows this episode as it plays: only when it covers the same length as the sound
+ * loaded ([PlayerHub.Ui.soundLength], 0 until the sound says). Some shows put different sound into each download, and
+ * then every later time is off; such a transcript is there to read.
+ */
+fun followsAlong(p: Published?, ui: PlayerHub.Ui): Boolean =
+    p != null && p.transcript.isNotEmpty() && ui.soundLength > 0 &&
+        com.slowpixels.compactcast.feeds.PublishedTranscript.fits(p.transcript, ui.soundLength)
 
 private data class TimelineDrag(val start: Double, val end: Double, val fraction: Float)
 
 /**
- * The chapter's timeline, in Light's lines: a thin track, the part heard thick on it, and each cut a gap with a short
- * mark over it. A tap goes there; a drag follows the finger and goes where it's let go.
+ * The chapter's timeline, in Light's lines: a rounded outline, the part heard solid, and anything skipped hatched. A tap
+ * goes there; a drag follows the finger and goes where it's let go.
  */
 @Composable
 fun Timeline(
@@ -276,7 +284,7 @@ fun Timeline(
                     }
                 }
             }, contentAlignment = Alignment.Center) {
-            // The Kompakt's bar: a rounded outline, solid ink for what's played, slanted lines where a cut is skipped.
+            // The Kompakt's bar: a rounded outline, solid ink for what's played, slanted lines where something is skipped.
             Canvas(Modifier.fillMaxWidth().height(1.1f.gridUnitsAsDp())) {
                 val h = size.height
                 val r = androidx.compose.ui.geometry.CornerRadius(h / 2, h / 2)
@@ -310,7 +318,7 @@ fun Timeline(
     }
 }
 
-/** "Skipped sponsor · 1:20", with PLAY ANYWAY. */
+/** "Skipped intro · 0:30", with PLAY ANYWAY. */
 @Composable
 fun SkippedLine(ui: PlayerHub.Ui) {
     Box(Modifier.fillMaxWidth().height(2.0f.gridUnitsAsDp()), contentAlignment = Alignment.Center) {
@@ -379,11 +387,6 @@ fun TransportBar(ui: PlayerHub.Ui) {
  * Light's way (icons at the sides, one word between); More at the top right.
  */
 class PlayerScreen(sealed: SealedLightActivity) : Page(sealed) {
-    private var stateEpisodeId: String? = null
-    private var hold by mutableStateOf<Pair<Int, Int>?>(null)
-    private var readerHold by mutableStateOf<Pair<Int, Int>?>(null)
-    private var closedUntil by mutableDoubleStateOf(-1.0)
-
     @Composable
     override fun ColumnScope.Body() {
         val hub = Cast.player
@@ -391,17 +394,9 @@ class PlayerScreen(sealed: SealedLightActivity) : Page(sealed) {
         val data by Cast.lib.state.collectAsState()
         val e = ui.episodeId?.let { data.episodes[it] }
         if (e == null) { LaunchedEffect(this@PlayerScreen) { goBack() }; return }
-        if (stateEpisodeId != e.id) {
-            stateEpisodeId = e.id
-            hold = null
-            readerHold = null
-            closedUntil = -1.0
-        }
         val p = data.podcasts.firstOrNull { it.id == e.podcastId }
         val settings by Cast.settings.values.collectAsState()
-        val analysis = rememberShown(e)
-        val notice by Actions.notice.collectAsState()
-        LaunchedEffect(this@PlayerScreen, notice?.id) { notice?.takeIf { it.episode == e.id }?.let { t -> open { NoticeScreen(it, t) } } }
+        val published = rememberPublished(e)
         val rawNow by rememberSmoothPosition(ui)
         var seekPin by remember { mutableStateOf<SeekPin?>(null) }
         LaunchedEffect(ui.episodeId) { seekPin = null }
@@ -413,137 +408,27 @@ class PlayerScreen(sealed: SealedLightActivity) : Page(sealed) {
             delay((SeekPin.TIMEOUT_MS - (System.nanoTime() / 1_000_000L - pin.committedAtMs)).coerceAtLeast(0L))
             if (seekPin == pin) seekPin = null
         }
-        val refs = remember(analysis, p?.rules?.scripture) {
-            if (p?.rules?.scripture == true) analysis?.scripture.orEmpty() else emptyList()
-        }
-        val passages = remember(refs) {
-            com.slowpixels.compactcast.model.Scripture.passages(refs)
-        }
-        val fullPage = p?.rules?.scriptureMode == true
-        val scriptureState = activeScriptureState(
-            refs = refs,
-            passages = passages,
-            position = now,
-            fullPage = fullPage,
-            hold = hold,
-            readerHold = readerHold,
-            closedUntil = closedUntil,
-        )
-        fun setFullPage(on: Boolean) {
-            val show = p ?: return
-            Cast.lib.updateRules(show.id) { it.copy(scriptureMode = on) }
-            val (nextHold, nextReaderHold) = convertHoldForMode(on, passages, hold, readerHold)
-            hold = nextHold
-            readerHold = nextReaderHold
-            Feedback.show(Words.of(if (on) S.player_scripture_mode_on else S.player_scripture_mode_off), 3)
-        }
-        fun closeScripture() {
-            hold = null
-            readerHold = null
-            closedUntil = passageEnd(passages, now)
-        }
-        fun followAgain() {
-            hold = null
-            readerHold = null
-            closedUntil = -1.0
-        }
-        val onScripturePick: (Int, Boolean) -> Unit = { k, play ->
-            val ps = passages.getOrNull(k)
-            if (ps != null) {
-                if (play) {
-                    followAgain()
-                    hub.seek(ps.start)
-                    if (!hub.isPlaying) hub.toggle()
-                } else {
-                    if (fullPage) {
-                        readerHold = k to 0
-                        hold = null
-                    } else {
-                        hold = ps.first to 0
-                        readerHold = null
-                    }
-                    closedUntil = -1.0
-                }
-            }
-        }
-        val readerIdx = scriptureState.readerPassageIndex
-        if (readerIdx != null && readerIdx in passages.indices) {
-            ScriptureReader(
-                refs = refs,
-                passages = passages,
-                lines = analysis?.transcript.orEmpty(),
-                index = readerIdx,
-                ui = ui,
-                now = now,
-                heldPage = scriptureState.readerHeldPage,
-                canFollow = scriptureState.canFollow,
-                onHold = { k, page -> readerHold = k to page },
-                onFollow = { followAgain() },
-                onCollapse = { setFullPage(false) },
-                onClose = { closeScripture() },
-                onList = { open { ScriptureScreen(it, onScripturePick) } },
-                onFoot = { ownFoot() },
-                modifier = Modifier.fillMaxSize(),
-            )
-            return
-        }
         LightTopBar(
             leftButton = LightBarButton.LightIcon(LightIcons.BACK, onClick = { goBack() }, contentDescription = Words.of(S.common_back)),
             center = LightTopBarCenter.TwoLineDetail((p?.let { shortShowName(it.title) } ?: "").uppercase(), e.title, onClick = p?.takeIf { it.followed }?.let { { open { ShowScreen(it, p.id) } } }),
-            rightButton = LightBarButton.LightIcon(LightIcons.ELLIPSES, onClick = { open { MoreScreen(it, onScripturePick) } }, contentDescription = Words.of(S.player_more_options)),
+            rightButton = LightBarButton.LightIcon(LightIcons.ELLIPSES, onClick = { open { MoreScreen(it) } }, contentDescription = Words.of(S.player_more_options)),
             modifier = Modifier.padding(bottom = 0.25f.gridUnitsAsDp()),
         )
-        val cardIdx = scriptureState.cardRefIndex
-        val showingCard = cardIdx != null && cardIdx in refs.indices
         Box(
-            Modifier.weight(1f).fillMaxWidth().padding(
-                horizontal = (if (showingCard) 1.0f else 1.5f).gridUnitsAsDp(),
-                vertical = (if (showingCard) 0.1f else 0.25f).gridUnitsAsDp(),
-            ),
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 1.5f.gridUnitsAsDp(), vertical = 0.25f.gridUnitsAsDp()),
             contentAlignment = Alignment.Center,
         ) {
-            if (showingCard) {
-                ScriptureCard(
-                    refs = refs,
-                    index = cardIdx,
-                    now = now,
-                    heldPage = scriptureState.cardHeldPage,
-                    canFollow = scriptureState.canFollow,
-                    onHold = { i, page -> hold = i to page },
-                    onFollow = { followAgain() },
-                    onClose = { closeScripture() },
-                    onExpand = { setFullPage(true) },
-                    onList = { open { ScriptureScreen(it, onScripturePick) } },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                if (settings.playerArt) Artwork(e.artworkUrl ?: p?.artworkUrl, Modifier.fillMaxSize().aspectRatio(1f, matchHeightConstraintsFirst = true), corner = 8.dp)
-                else Column(Modifier.padding(vertical = 2.4f.gridUnitsAsDp()), horizontalAlignment = Alignment.CenterHorizontally) {
-                    LightText((p?.title ?: "").uppercase(), LightTextVariant.Detail, lighten = true, align = TextAlign.Center)
-                    LightText(e.title, LightTextVariant.Heading, align = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis)
-                }
-                if (passages.isNotEmpty()) ActionPill(
-                    Words.of(S.player_show_scripture),
-                    modifier = Modifier.align(Alignment.TopStart).padding(0.4f.gridUnitsAsDp()),
-                    compact = true,
-                ) {
-                    if (scriptureState.closedNow) closedUntil = -1.0
-                    else open { ScriptureScreen(it, onScripturePick) }
-                }
-            }
-            hub.skippableIntro(now)?.let { intro ->
-                ActionPill(
-                    Words.of(when (intro.kind) { "themeSong" -> S.player_skip_theme; "outro" -> S.player_skip_outro; else -> S.player_skip_intro }),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(0.4f.gridUnitsAsDp()),
-                    filled = true,
-                    compact = true,
-                ) { hub.seek(intro.end) }
+            if (settings.playerArt) Artwork(e.artworkUrl ?: p?.artworkUrl, Modifier.fillMaxSize().aspectRatio(1f, matchHeightConstraintsFirst = true), corner = 8.dp)
+            else Column(Modifier.padding(vertical = 2.4f.gridUnitsAsDp()), horizontalAlignment = Alignment.CenterHorizontally) {
+                LightText((p?.title ?: "").uppercase(), LightTextVariant.Detail, lighten = true, align = TextAlign.Center)
+                LightText(e.title, LightTextVariant.Heading, align = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.height(0.35f.gridUnitsAsDp()))
         Column(Modifier.fillMaxWidth().padding(horizontal = 1f.gridUnitsAsDp())) {
             val ci = ui.chapters.indexOfLast { it.start <= now + 0.5 }.takeIf { it >= 0 }
             val colors = LightThemeTokens.colors
+            // Only when the show gives chapters: the chapter row and its list.
             if (ui.chapters.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(LightIcons.LIST, Words.of(S.player_chapters), Modifier.size(MinTouch), size = 1.7f) { open { ChaptersScreen(it) } }
@@ -576,17 +461,18 @@ class PlayerScreen(sealed: SealedLightActivity) : Page(sealed) {
                 ui.sleepOn -> Box(Modifier.fillMaxWidth().height(2.0f.gridUnitsAsDp()), contentAlignment = Alignment.Center) {
                     LightText((Words.of(S.player_sleep_label) + " · " + sleepShort(ui)).uppercase(), LightTextVariant.Detail, lighten = true, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                else -> Spacer(Modifier.height((if (showingCard) 0.45f else 2.0f).gridUnitsAsDp()))
+                else -> Spacer(Modifier.height(2.0f.gridUnitsAsDp()))
             }
         }
         Transport(ui, big = true)
         Spacer(Modifier.height(0.25f.gridUnitsAsDp()))
         Band()
         ownFoot()
+        // Transcript only when the show gives one; the bar keeps its two icons at the sides either way.
         LightBottomBar(listOf(
             LightBarButton.LightIcon(LightIcons.SPEAKER, onClick = { open { AudioScreen(it) } },
                 contentDescription = Words.of(S.player_audio_settings) + ", " + Words.of(S.player_speed_value, speedText(ui.speed))),
-            LightBarButton.Text(Words.of(S.player_transcript).uppercase(), onClick = { open { TranscriptScreen(it) } }),
+            if (published?.hasTranscript == true) LightBarButton.Text(Words.of(S.player_transcript).uppercase(), onClick = { open { TranscriptScreen(it) } }) else null,
             LightBarButton.LightIcon(LightIcons.ALARM, onClick = { open { SleepScreen(it) } },
                 contentDescription = Words.of(S.player_sleep_timer) + (sleepShort(ui)?.let { ", $it" } ?: "")),
         ))
@@ -605,7 +491,7 @@ internal const val CHAPTER_END_MARGIN = 1.0
 
 /**
  * A chapter's own Kompakt-style progress and scrub bar: rounded outline, solid ink for what's played (or where your
- * finger is sliding), and slanted hatching for any skipped cuts inside that chapter.
+ * finger is sliding), and slanted hatching for anything skipped inside that chapter.
  */
 @Composable
 private fun ChapterBar(
@@ -643,38 +529,9 @@ private fun ChapterBar(
 }
 
 /**
- * A chapter's skipped cuts drawn along the foot of a non-active chapter row (the Kompakt & iPhone's `CutStrip`),
- * positioned at the exact fraction of the chapter where each cut sits.
- */
-@Composable
-private fun CutStrip(start: Double, end: Double, skips: List<Skip>, modifier: Modifier = Modifier) {
-    val inside = skips.filter { it.end > start && it.start < end }
-    if (inside.isEmpty()) return
-    val ink = LightThemeTokens.colors.content
-    val bg = LightThemeTokens.colors.background
-    val span = maxOf(0.1, end - start)
-    Canvas(modifier.fillMaxWidth().height(7.dp)) {
-        val minW = 9.dp.toPx()
-        for (k in inside) {
-            var x0 = (((maxOf(k.start, start) - start) / span) * size.width).toFloat()
-            var x1 = (((minOf(k.end, end) - start) / span) * size.width).toFloat()
-            if (x1 - x0 < minW) {
-                val m = (x0 + x1) / 2f
-                x0 = maxOf(0f, m - minW / 2f)
-                x1 = minOf(size.width, x0 + minW)
-            }
-            drawRect(bg, Offset(x0, 0f), Size(x1 - x0, size.height))
-            hatch(x0, 0f, x1 - x0, size.height, ink, gap = 8f, stroke = 2f)
-            drawRect(ink, Offset(x0, 0f), Size(x1 - x0, size.height), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
-        }
-    }
-}
-
-/**
- * The chapters, the Kompakt & iPhone way: pure chapter rows with a sleek hatched cut strip along any chapter that has
- * skipped ads, the playing chapter underlined with its Kompakt bar, and its include/skip switch on the left. Tap a
- * chapter to play from its start, or push and slide horizontally across any chapter to scrub straight to any spot
- * inside it. The list comes back to the playing chapter 5 s after the last touch.
+ * The chapters the show gives, the Kompakt & iPhone way: the playing chapter underlined with its Kompakt bar, and each
+ * chapter's include/skip switch on the left. Tap a chapter to play from its start, or push and slide horizontally across
+ * any chapter to scrub straight to any spot inside it. The list comes back to the playing chapter 5 s after the last touch.
  */
 class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
     @Composable
@@ -684,13 +541,7 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
         val data by Cast.lib.state.collectAsState()
         val e = ui.episodeId?.let { data.episodes[it] }
         if (e == null) { LaunchedEffect(this@ChaptersScreen) { goBack() }; return }
-        val p = data.podcasts.firstOrNull { it.id == e.podcastId }
-        val analysis = rememberShown(e)
-        val passages = remember(analysis, p?.rules?.scripture) {
-            if (p?.rules?.scripture == true) com.slowpixels.compactcast.model.Scripture.passages(analysis?.scripture.orEmpty())
-            else emptyList()
-        }
-        val canToggleChapters = analysis?.fileName?.isNotEmpty() == true
+        val published = rememberPublished(e)
         val settings by Cast.settings.values.collectAsState()
         val rawNow by rememberSmoothPosition(ui)
         var seekPin by remember { mutableStateOf<SeekPin?>(null) }
@@ -703,10 +554,11 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
             if (seekPin == pin) seekPin = null
         }
         BackBar(Words.of(S.player_chapters), back = { goBack() },
-            right = LightBarButton.Icon(transcriptPainter(), onClick = { open { TranscriptScreen(it) } }, contentDescription = Words.of(S.player_transcript)))
+            right = if (published?.hasTranscript != true) null
+            else LightBarButton.Icon(transcriptPainter(), onClick = { open { TranscriptScreen(it) } }, contentDescription = Words.of(S.player_transcript)))
         Hairline()
         val current = ui.chapters.indexOfLast { it.start <= now + 0.5 }
-        val off = analysis?.disabledChapterStarts.orEmpty()
+        val off = e.skippedChapters
         // Active push-and-slide scrub across a chapter row: (chapterIndex, fraction 0..1).
         var scrub by remember { mutableStateOf<Pair<Int, Float>?>(null) }
         LaunchedEffect(ui.episodeId) { scrub = null; seekPin = null }
@@ -726,7 +578,7 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
                 }
             }
         }
-        if (ui.chapters.isEmpty()) Rows { Note(Words.of(if (e.state.isBusy) S.home_processing_chapters else S.home_no_chapters)) }
+        if (ui.chapters.isEmpty()) Rows { Note(Words.of(S.home_no_chapters)) }
         else {
             ScrollList(list) {
                 items(ui.chapters.size, key = { i -> "ch:$i:${ui.chapters[i].start}" }) { i ->
@@ -737,7 +589,6 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
                     val isScrubbing = activeScrub != null
                     val isCurrent = i == current
                     val showBar = isCurrent || isScrubbing
-                    val hasCuts = ui.skips.any { it.end > s && it.start < end }
                     val barFrac = activeScrub ?: ((now - s) / maxOf(1.0, end - s)).toFloat().coerceIn(0f, 1f)
                     val displayAt = if (activeScrub != null) chapterSeekTime(s, end, activeScrub) else now
                     val onTapRow by rememberUpdatedState {
@@ -768,12 +619,10 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
                     var barWidthPx by remember { mutableFloatStateOf(0f) }
                     Column(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 0.7f.gridUnitsAsDp()), verticalAlignment = Alignment.CenterVertically) {
-                            if (canToggleChapters) {
-                                IconButton(if (skipped) LightIcons.SELECT_OFF else LightIcons.SELECT_ON,
-                                    Words.of(if (skipped) S.player_chapter_skipped else S.player_chapter_included), Modifier.size(MinTouch), size = 1.4f) {
-                                    touched = System.currentTimeMillis()
-                                    Actions.setChapterEnabled(e.id, c.start, skipped)
-                                }
+                            IconButton(if (skipped) LightIcons.SELECT_OFF else LightIcons.SELECT_ON,
+                                Words.of(if (skipped) S.player_chapter_skipped else S.player_chapter_included), Modifier.size(MinTouch), size = 1.4f) {
+                                touched = System.currentTimeMillis()
+                                Actions.setChapterEnabled(e.id, c.start, skipped)
                             }
                             Row(
                                 Modifier.weight(1f)
@@ -841,7 +690,7 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
                             ) {
                                 Column(
                                     Modifier.weight(1f)
-                                        .padding(start = if (canToggleChapters) 0.75f.gridUnitsAsDp() else 0.dp, end = 0.75f.gridUnitsAsDp())
+                                        .padding(start = 0.75f.gridUnitsAsDp(), end = 0.75f.gridUnitsAsDp())
                                         .onGloballyPositioned { coords ->
                                             barWindowX = coords.positionInWindow().x
                                             barWidthPx = coords.size.width.toFloat()
@@ -849,17 +698,6 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
                                 ) {
                                     LightText(c.title, LightTextVariant.Subheading, underline = isCurrent || isScrubbing, strikethrough = skipped, lighten = skipped && !isScrubbing,
                                         maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    val reads = passages.filter { it.start >= s && it.start < end }
-                                    if (reads.isNotEmpty()) {
-                                        LightText(
-                                            Words.of(S.player_reads, reads.joinToString(", ") { it.reference }),
-                                            LightTextVariant.Detail,
-                                            Modifier.padding(top = 0.15f.gridUnitsAsDp()),
-                                            lighten = true,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                     if (showBar) {
                                         Spacer(Modifier.height(0.45f.gridUnitsAsDp()))
                                         ChapterBar(barFrac, s, end, ui.skips, scrubbing = isScrubbing)
@@ -870,9 +708,6 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
                                                 LightTextVariant.Detail,
                                             )
                                         }
-                                    } else if (hasCuts) {
-                                        Spacer(Modifier.height(0.35f.gridUnitsAsDp()))
-                                        CutStrip(s, end, ui.skips)
                                     }
                                 }
                                 LightText(
@@ -916,13 +751,46 @@ class ChaptersScreen(sealed: SealedLightActivity) : Page(sealed) {
 }
 
 /**
- * The transcript, formatted for calm long-form reading on Light Phone III: raw caption chunks are stitched into
- * complete, bite-sized paragraphs with generous line height and margins, inline chapter headings, quiet speaker and
- * minute markers, and word-by-word highlight + a crisp left gutter rail on the active paragraph. Scroll freely and
- * surrounding text brightens for effortless reading; tap any sentence to play from there; hold to rename a speaker.
+ * The show's own transcript, formatted for calm long-form reading on Light Phone III: its caption chunks are stitched
+ * into complete, bite-sized paragraphs with generous line height and margins. When it fits the sound it follows along:
+ * inline chapter headings, quiet speaker and minute markers, word-by-word highlight and a crisp left rail on the
+ * paragraph being said; scroll freely and the text around brightens; tap any sentence to play from there. When it
+ * doesn't (timed to another copy of the sound, or with no times at all) it's simply there to read.
  */
 class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
     private var following by mutableStateOf(true)
+
+    /**
+     * A transcript that doesn't follow along, to read: its paragraphs, scrolling freely. A timed one opens near where the
+     * episode is (its times are only a little off); one with no times opens at its top.
+     */
+    @Composable
+    private fun ColumnScope.ReadingTranscript(blocks: List<TranscriptBlock>, ui: PlayerHub.Ui, timed: Boolean) {
+        val colors = LightThemeTokens.colors
+        val font = LightThemeTokens.typography.paragraph.fontFamily
+        val bodyStyle = TextStyle(fontFamily = font, fontSize = 21.5f.designVerticalPxToSp(), lineHeight = 32.5f.designVerticalPxToSp())
+        val speakerStyle = TextStyle(fontFamily = font, fontSize = 16f.designVerticalPxToSp(), lineHeight = 21f.designVerticalPxToSp(),
+            fontWeight = FontWeight.Medium, letterSpacing = 0.7.sp)
+        val near = if (timed) blocks.indexOfLast { it.start <= ui.position }.coerceAtLeast(0) else 0
+        val list = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, near - 1))
+        ScrollList(
+            state = list,
+            contentPadding = PaddingValues(top = 0.9f.gridUnitsAsDp(), bottom = 4f.gridUnitsAsDp()),
+            startPadding = 1.5f.gridUnitsAsDp(),
+            endPadding = 1.75f.gridUnitsAsDp(),
+        ) {
+            itemsIndexed(blocks, key = { i, _ -> i }) { _, b ->
+                if (b is TranscriptBlock.Paragraph) Column(Modifier.fillMaxWidth().padding(top = 0.6f.gridUnitsAsDp(), bottom = 0.65f.gridUnitsAsDp())) {
+                    if (b.name != null) Text(b.name.uppercase(), style = speakerStyle, color = colors.content.copy(alpha = 0.8f), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 0.3f.gridUnitsAsDp()))
+                    Text(b.text, style = bodyStyle, color = colors.content.copy(alpha = 0.86f))
+                }
+            }
+        }
+        Band()
+        ownFoot()
+        TransportBar(ui)
+    }
 
     @Composable
     override fun ColumnScope.Body() {
@@ -931,23 +799,24 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
         val data by Cast.lib.state.collectAsState()
         val e = ui.episodeId?.let { data.episodes[it] }
         if (e == null) { LaunchedEffect(this@TranscriptScreen) { goBack() }; return }
-        val analysis = rememberShown(e)
         val settings by Cast.settings.values.collectAsState()
-        val clean = Actions.isClean(e)
-        val godsName = clean && settings.muteGodsName
-        // The show's own transcript that can't follow (timed to another cut of the audio) isn't on the Light Phone yet.
-        val lines = analysis?.transcript.orEmpty()
-        val blocks = remember(analysis, ui.skips, ui.chapters, clean, godsName) {
-            analysis?.let { TranscriptFormat.build(it, ui.skips, ui.chapters, lines, clean = clean, godsName = godsName) } ?: emptyList()
+        val published = rememberPublished(e)
+        val follows = followsAlong(published, ui)
+        val blocks = remember(published, ui.chapters, follows) {
+            published?.let { TranscriptFormat.build(it, ui.chapters, follows) } ?: emptyList()
         }
         BackBar(Words.of(S.player_transcript), back = { goBack() },
-            right = if (blocks.isEmpty() || following) null else LightBarButton.Text(Words.of(S.player_follow).uppercase(), onClick = { following = true }))
+            right = if (blocks.isEmpty() || !follows || following) null else LightBarButton.Text(Words.of(S.player_follow).uppercase(), onClick = { following = true }))
         Hairline()
         if (blocks.isEmpty()) {
-            Rows { Note(Words.of(if (e.state.isBusy) S.home_processing_transcript else S.home_no_transcript)) }
+            Rows { Note(Words.of(S.home_no_transcript)) }
             Band()
             ownFoot()
             TransportBar(ui)
+            return
+        }
+        if (!follows) {
+            ReadingTranscript(blocks, ui, published?.transcript?.isNotEmpty() == true)
             return
         }
         val now by rememberSmoothPosition(ui, everyMs = 100L)
@@ -1030,21 +899,19 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
                     is TranscriptBlock.Heading -> "h"
                     is TranscriptBlock.Paragraph -> "p"
                     is TranscriptBlock.Music -> "m"
-                    is TranscriptBlock.Cut -> "c"
                 }
                 "$i:$tag:${b.start}"
             }) { i, b ->
                 when (b) {
                     is TranscriptBlock.Heading -> {
-                        val afterCut = blocks.getOrNull(i - 1) is TranscriptBlock.Cut
                         Column(
                             Modifier.fillMaxWidth().padding(
                                 start = gutterPad,
-                                top = if (i == 0) 0.2f.gridUnitsAsDp() else if (afterCut) 0.45f.gridUnitsAsDp() else 1.25f.gridUnitsAsDp(),
+                                top = if (i == 0) 0.2f.gridUnitsAsDp() else 1.25f.gridUnitsAsDp(),
                                 bottom = 0.45f.gridUnitsAsDp(),
                             )
                         ) {
-                            if (i > 0 && !afterCut) {
+                            if (i > 0) {
                                 Dotted()
                                 Spacer(Modifier.height(0.8f.gridUnitsAsDp()))
                             }
@@ -1084,16 +951,6 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
                             hub.seek(target)
                             if (!hub.isPlaying) hub.toggle()
                         }
-                        val onHoldParagraph by rememberUpdatedState(
-                            b.who?.let { w ->
-                                {
-                                    val currentName = Cast.lib.shownIfLoaded(e.id)?.speakers?.firstOrNull { it.id == w }?.name.orEmpty()
-                                    type(Words.of(S.player_rename_speaker), currentName, Words.of(S.common_save)) { name ->
-                                        com.slowpixels.compactcast.edit.Speakers.rename(e.id, w, name)
-                                    }
-                                }
-                            },
-                        )
                         val hasMeta = b.name != null || b.stamp
                         Column(
                             Modifier.fillMaxWidth()
@@ -1101,11 +958,8 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
                                     top = if (hasMeta) 1.0f.gridUnitsAsDp() else 0.6f.gridUnitsAsDp(),
                                     bottom = 0.65f.gridUnitsAsDp(),
                                 )
-                                .pointerInput(b.start, b.text.length, b.who) {
-                                    detectTapGestures(
-                                        onTap = { onTapParagraph(it) },
-                                        onLongPress = onHoldParagraph?.let { hold -> { hold() } },
-                                    )
+                                .pointerInput(b.start, b.text.length) {
+                                    detectTapGestures(onTap = { onTapParagraph(it) })
                                 }
                                 .semantics {
                                     stateDescription = Words.of(
@@ -1160,16 +1014,13 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
                             ) {
                                 if (isCurrent) {
                                     val spoken = TranscriptFormat.spokenCharCount(b, displayNow).coerceIn(0, displayText.length)
-                                    val annotated = remember(displayText, spoken, b.music, spokenColor, activeAheadColor) {
+                                    val annotated = remember(displayText, spoken, spokenColor, activeAheadColor) {
                                         buildAnnotatedString {
                                             if (spoken > 0) {
                                                 withStyle(SpanStyle(color = spokenColor)) { append(displayText.substring(0, spoken)) }
                                             }
                                             if (spoken < displayText.length) {
                                                 withStyle(SpanStyle(color = activeAheadColor)) { append(displayText.substring(spoken)) }
-                                            }
-                                            if (b.music) {
-                                                withStyle(SpanStyle(color = activeAheadColor)) { append("  ♪") }
                                             }
                                         }
                                     }
@@ -1180,7 +1031,7 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
                                     )
                                 } else {
                                     Text(
-                                        text = if (b.music) "$displayText  ♪" else displayText,
+                                        text = displayText,
                                         style = bodyStyle,
                                         color = if (isPast) pastColor else upcomingColor,
                                         onTextLayout = { textLayout = it },
@@ -1197,31 +1048,6 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
                         modifier = Modifier.padding(start = gutterPad, top = 0.5f.gridUnitsAsDp(), bottom = 0.5f.gridUnitsAsDp()),
                     )
 
-                    is TranscriptBlock.Cut -> {
-                        val cutText = b.text
-                        val ink = colors.content
-                        val label = b.skip.shownLabel.replaceFirstChar { it.uppercase() }
-                        val removable = analysis?.segments?.any { it.id == b.skip.id } == true
-                        Column(Modifier.fillMaxWidth().padding(start = gutterPad, top = 0.55f.gridUnitsAsDp(), bottom = 0.55f.gridUnitsAsDp())) {
-                            Dotted()
-                            Row(Modifier.fillMaxWidth().padding(top = 0.6f.gridUnitsAsDp(), bottom = 0.35f.gridUnitsAsDp()), verticalAlignment = Alignment.CenterVertically) {
-                                Canvas(Modifier.size(2.2f.gridUnitsAsDp(), 1.4f.gridUnitsAsDp())) {
-                                    hatch(0f, 0f, size.width, size.height, ink)
-                                    drawRect(ink, Offset.Zero, size, style = androidx.compose.ui.graphics.drawscope.Stroke(2.5f))
-                                }
-                                Spacer(Modifier.width(0.75f.gridUnitsAsDp()))
-                                LightText("$label · ${Clock.format(b.skip.end - b.skip.start)}".uppercase(), LightTextVariant.Detail, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (cutText.isNotBlank()) LightText(cutText, LightTextVariant.Detail, lighten = true, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Row(Modifier.padding(top = 0.45f.gridUnitsAsDp(), bottom = 0.55f.gridUnitsAsDp()), horizontalArrangement = Arrangement.spacedBy(0.6f.gridUnitsAsDp())) {
-                                ActionPill(Words.of(S.player_play_anyway), compact = true) { following = true; hub.playCut(b.skip.id) }
-                                if (removable) {
-                                    ActionPill(Words.of(S.player_keep_section), compact = true) { Actions.removeCut(e.id, b.skip.id, label) }
-                                }
-                            }
-                            Dotted()
-                        }
-                    }
                 }
             }
         }
@@ -1244,7 +1070,7 @@ class TranscriptScreen(sealed: SealedLightActivity) : Page(sealed) {
     }
 }
 
-/** Audio: segmented speed control, circular steppers, Smart Speed, Voice Boost, and Skip cuts. */
+/** Audio: segmented speed control, circular steppers, Smart Speed and Voice Boost. */
 class AudioScreen(sealed: SealedLightActivity) : Page(sealed) {
     @Composable
     override fun ColumnScope.Body() {
@@ -1302,11 +1128,6 @@ class AudioScreen(sealed: SealedLightActivity) : Page(sealed) {
                 Cast.settings.update { it.copy(voiceBoost = on) }
                 hub.setVoiceBoost(on)
             }
-            Dotted()
-            Toggle(Words.of(S.player_skip_cuts), settings.autoSkip, Words.of(S.player_skip_cuts_detail)) { on ->
-                Cast.settings.update { it.copy(autoSkip = on) }
-                e?.let { hub.refreshSkips(it.id) }
-            }
         }
     }
 }
@@ -1350,11 +1171,8 @@ class SleepScreen(sealed: SealedLightActivity) : Page(sealed) {
     }
 }
 
-/** More: snip this moment, scripture passages, Clean listening for this episode, the episode and its show, played, stop. */
-class MoreScreen(
-    sealed: SealedLightActivity,
-    private val onScripturePick: ((Int, Boolean) -> Unit)? = null,
-) : Page(sealed) {
+/** More: the episode and its show, chapters back on, played, stop. */
+class MoreScreen(sealed: SealedLightActivity) : Page(sealed) {
     @Composable
     override fun ColumnScope.Body() {
         val hub = Cast.player
@@ -1362,130 +1180,19 @@ class MoreScreen(
         val data by Cast.lib.state.collectAsState()
         val e = ui.episodeId?.let { data.episodes[it] }
         if (e == null) { LaunchedEffect(this@MoreScreen) { goBack() }; return }
-        val p = data.podcasts.firstOrNull { it.id == e.podcastId }
-        val settings by Cast.settings.values.collectAsState()
-        val snips by Cast.snips.all.collectAsState()
-        val analysis = rememberShown(e)
-        val passages = remember(analysis, p?.rules?.scripture) {
-            if (p?.rules?.scripture == true) com.slowpixels.compactcast.model.Scripture.passages(analysis?.scripture.orEmpty())
-            else emptyList()
-        }
         BackBar(Words.of(S.player_more_options), back = { goBack() })
         Hairline()
         Rows {
-            Item(Words.of(S.player_snip_moment)) {
-                goBack()
-                Actions.snip { id, at -> navigateTo({ SnipEditScreen(it, id, at, null) }) }
-            }
-            if (passages.isNotEmpty()) {
-                Item(Words.of(S.player_scripture_count, Words.number(passages.size))) {
-                    goBack()
-                    navigateTo({ ScriptureScreen(it, onScripturePick) })
-                }
-            }
-            if (snips.isNotEmpty()) Item(Words.of(S.player_snips_count, Words.number(snips.size))) { open { SnipsScreen(it) } }
-            Toggle(Words.of(S.player_clean_listening), data.episodes[e.id]?.let { Actions.isClean(it) } ?: settings.cleanListening,
-                Words.of(S.player_this_episode)) { on -> Actions.setCleanListening(e.id, on) }
-            if (analysis?.disabledChapterStarts?.isNotEmpty() == true) Item(Words.of(S.player_all_chapters_on_action)) {
-                Actions.enableAllChapters(e.id); Feedback.show(Words.of(S.player_all_chapters_on)); goBack()
-            }
-            Gap()
-            Item(Words.of(S.player_episode_details)) { open { EpisodeScreen(it, e.id) } }
+            Item(Words.of(S.light_episode_details)) { open { EpisodeScreen(it, e.id) } }
             if (Cast.lib.following(e.podcastId) != null) {
                 Item(Words.of(S.player_go_to_show)) { open { ShowScreen(it, e.podcastId) } }
                 Item(Words.of(S.player_show_settings)) { open { ShowSettingsScreen(it, e.podcastId) } }
+            }
+            if (e.skippedChapters.isNotEmpty()) Item(Words.of(S.player_all_chapters_on_action)) {
+                Actions.enableAllChapters(e.id); Feedback.show(Words.of(S.player_all_chapters_on)); goBack()
             }
             Item(Words.of(S.player_mark_played)) { Actions.markPlayedFromFeed(e); goBack() }
             Item(Words.of(S.player_stop_playing)) { hub.stop(); goBack() }
         }
     }
 }
-
-/**
- * What an episode holds, as VidAngel shows before a film: swearing, God's name in vain and sexual content (Clean
- * listening's words come from the transcript; sexual content from the AI editor).
- */
-class Content(a: Analysis) {
-    val tally = Profanity.tallyOf(a.transcript)
-    val sexual = a.sexual
-    val checked = a.contentChecked
-    val edited = a.provider.isNotEmpty()
-
-    val language: String get() = when (val n = tally.swearCount) {
-        0 -> Words.of(S.player_content_none)
-        else -> Words.many(P.player_content_swear_words, n, Words.number(n),
-            tally.swearing.take(4).joinToString(", ") { (w, k) -> "$w $k" } + if (tally.swearing.size > 4) ", …" else "")
-    }
-    val godsName: String get() = when (val n = tally.godsName) {
-        0 -> Words.of(S.player_content_none)
-        1 -> Words.of(S.player_content_once)
-        else -> Words.many(P.player_content_times, n, Words.number(n))
-    }
-    val sexualText: String get() = when {
-        !edited && sexual.isEmpty() -> Words.of(S.player_content_not_checked_no_ai)
-        !checked && sexual.isEmpty() -> Words.of(S.player_content_not_checked_old)
-        sexual.isEmpty() -> Words.of(S.player_content_none)
-        else -> Words.many(P.player_content_moments, sexual.size, Words.number(sexual.size)) + " · " +
-            Clock.minutes(sexual.sumOf { it.end - it.start }.coerceAtLeast(60.0))
-    }
-}
-
-/** What Clean listening does with the settings now. */
-fun cleanDetail(muteGodsName: Boolean, skipSexual: Boolean): String =
-    Words.of(if (muteGodsName) S.player_clean_mutes_swearing_gods_name else S.player_clean_mutes_swearing) +
-        if (skipSexual) " · " + Words.of(S.player_clean_skips_sexual) else ""
-
-/**
- * Before a new episode first plays: what's in it, Clean listening for it, and Play, with the Kompakt's five-second
- * countdown (David, Nov 18: someone pressing Play in the car shouldn't have to touch the screen again).
- */
-class NoticeScreen(sealed: SealedLightActivity, private val ticket: com.slowpixels.compactcast.play.NoticeGate.Ticket) : Page(sealed) {
-    override fun onScreenDestroy() {
-        Actions.cancelNotice(ticket.id)
-    }
-
-    @Composable
-    override fun ColumnScope.Body() {
-        val settings by Cast.settings.values.collectAsState()
-        val data by Cast.lib.state.collectAsState()
-        val resumed by Cast.resumed.collectAsState()
-        val e = data.episodes[ticket.episode]
-        val notice by Actions.notice.collectAsState()
-        if (e == null || notice?.id != ticket.id) { LaunchedEffect(this@NoticeScreen) { goBack() }; return }
-        val analysis = rememberShown(e)
-        val content = remember(analysis) { analysis?.let { Content(it) } }
-        val auto = settings.noticeAutoplay
-        var seconds by remember { mutableIntStateOf(5) }
-        LaunchedEffect(this@NoticeScreen, resumed, auto) {
-            // Away (the phone locked, a call): the countdown starts over when the tool is back, never plays at once.
-            if (!resumed) { Actions.restNotice(ticket.id); return@LaunchedEffect }
-            if (!Actions.beginNotice(ticket.id)) return@LaunchedEffect
-            if (!auto) return@LaunchedEffect
-            while (true) {
-                seconds = Actions.noticeSeconds(ticket.id) ?: return@LaunchedEffect
-                if (seconds == 0) { Actions.playNotice(ticket.id, manual = false); return@LaunchedEffect }
-                delay(100)
-            }
-        }
-        BackBar(Words.of(S.player_in_this_episode), back = { Actions.cancelNotice(ticket.id); goBack() })
-        Hairline()
-        Rows {
-            if (content != null) {
-                Fact(Words.of(S.player_content_language), content.language)
-                Fact(Words.of(S.player_content_gods_name), content.godsName)
-                Fact(Words.of(S.player_content_sexual), content.sexualText)
-            }
-            if (analysis != null && analysis.profanityTimingVersion < 2) Note(Words.of(S.player_muting_less_exact), lighten = true)
-            Gap()
-            Toggle(Words.of(S.player_clean_listening), Actions.isClean(e), cleanDetail(settings.muteGodsName, settings.skipSexual)) { on -> Actions.setCleanListening(e.id, on) }
-            if (auto) Note(Words.many(P.player_playing_in_seconds, seconds, Words.number(seconds)), center = true)
-        }
-        Band()
-        ownFoot()
-        LightBottomBar(listOf(
-            LightBarButton.Text(Words.of(S.common_cancel).uppercase(), onClick = { Actions.cancelNotice(ticket.id); goBack() }),
-            LightBarButton.Text(Words.of(if (auto) S.player_play_now else S.common_play).uppercase(), onClick = { Actions.playNotice(ticket.id, manual = true); goBack() }),
-        ))
-    }
-}
-

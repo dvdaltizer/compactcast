@@ -3,7 +3,7 @@ package com.slowpixels.compactcast.model
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** The New tab: what came out lately, newest first, whatever's on the phone; and its place among the tabs. */
+/** The New tab: what came out lately, newest first, whatever's on the phone. */
 class NewTabTest {
     private val day = 86_400_000L
     private val now = 100 * day
@@ -13,7 +13,7 @@ class NewTabTest {
     @Test fun newestReleaseFirstWhateverTheState() {
         val list = listOf(
             ep("old", 20.0),
-            ep("ready", 3.0).copy(state = EditState(kind = "done")),
+            ep("ready", 3.0).copy(state = DownloadState(kind = "done")),
             ep("justOut", 0.1, show = "b"),
             ep("started", 1.0).copy(position = 600.0),
             ep("played", 0.5).copy(played = true),
@@ -31,21 +31,12 @@ class NewTabTest {
 
     /** Unsubscribing keeps only what's downloaded and ready to play (David, Nov 14). */
     @Test fun unsubscribingKeepsWhatsReady() {
-        val ready = ep("ready", 1.0).copy(localFile = "ready.mp3", state = EditState(kind = "done"))
+        val ready = ep("ready", 1.0).copy(localFile = "ready.mp3", state = DownloadState(kind = "done"))
         assertEquals(true, keptAfterUnfollow(ready))
-        assertEquals(false, keptAfterUnfollow(ep("notDownloaded", 1.0).copy(state = EditState(kind = "done"))))
-        assertEquals(false, keptAfterUnfollow(ep("editing", 1.0).copy(localFile = "e.mp3", state = EditState(kind = "running"))))
+        assertEquals(false, keptAfterUnfollow(ep("notDownloaded", 1.0).copy(state = DownloadState(kind = "done"))))
+        assertEquals(false, keptAfterUnfollow(ep("downloading", 1.0).copy(localFile = "e.mp3", state = DownloadState(kind = "running"))))
         assertEquals(false, keptAfterUnfollow(ep("waiting", 1.0).copy(localFile = "w.mp3")))
         assertEquals(false, keptAfterUnfollow(ready.copy(played = true)))
         assertEquals(true, keptAfterUnfollow(ready.copy(position = 600.0)))
-    }
-
-    @Test fun newGoesRightAfterMyFeed() {
-        assertEquals(listOf(0, 5, 1, 2, 3, 4), Settings.validTabOrder(listOf(0, 1, 2, 3, 4)))
-        assertEquals(listOf(1, 0, 5, 2, 3, 4), Settings.validTabOrder(listOf(1, 0, 2, 3, 4)))
-        // Once it has a place of its own, it keeps it.
-        assertEquals(listOf(2, 1, 0, 3, 4, 5), Settings.validTabOrder(listOf(2, 1, 0, 3, 4, 5)))
-        assertEquals(listOf(0, 5, 1, 2, 3, 4), Settings.validTabOrder(emptyList()))
-        assertEquals(listOf(0, 5, 1, 2, 3, 4), Settings.validTabOrder(listOf(0, 9, 1, 1)))
     }
 }

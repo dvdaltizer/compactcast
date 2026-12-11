@@ -9,8 +9,7 @@ import java.io.InputStream
 
 /**
  * Chapters embedded in an MP3's ID3 tag (CHAP frames). Accidental Tech
- * Podcast and many others publish their chapters this way, often including
- * "Sponsor: …" chapters.
+ * Podcast and many others publish their chapters this way.
  */
 object MP3Chapters {
     fun read(file: File): List<Chapter> = runCatching {
@@ -93,11 +92,5 @@ object MP3Chapters {
     private fun syncsafe(b: ByteArray, i: Int): Int {
         if (i + 4 > b.size) return 0
         return (b[i].toInt() and 0x7F shl 21) or (b[i + 1].toInt() and 0x7F shl 14) or (b[i + 2].toInt() and 0x7F shl 7) or (b[i + 3].toInt() and 0x7F)
-    }
-
-    /** "Sponsor: …", "Ad: …", "Advertisement", "Ad break". */
-    fun isSponsor(title: String): Boolean {
-        val t = title.lowercase().trim()
-        return t.startsWith("sponsor") || t.startsWith("ad:") || t.startsWith("ad break") || t.startsWith("advertisement") || t == "ad" || t == "ads"
     }
 }

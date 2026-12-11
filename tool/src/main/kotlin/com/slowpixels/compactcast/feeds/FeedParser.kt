@@ -40,9 +40,6 @@ data class ParsedFeed(
     /** Whether an item is explicit: its own mark, else the show's (as Apple Podcasts reads it). */
     fun explicitOf(item: ParsedItem) = item.explicit ?: (explicit == true)
 
-    /** Whether this feed is strictly a Christian podcast (never other faiths). */
-    val isChristian: Boolean get() = FeedParser.isChristianFeed(categories, title, author, summary)
-
     /** The latest [n] episodes, whatever order the feed lists them in. */
     fun newest(n: Int): List<ParsedItem> = items.sortedByDescending { it.pubDate ?: 0L }.take(n)
 }
@@ -134,45 +131,6 @@ object FeedParser {
         }
         if (!sawRss) throw IOException(Words.of(S.work_not_a_feed))
         return feed.copy(categories = categories.toList())
-    }
-
-    /** Apple's other faiths under Religion & Spirituality: a show filed under one of them is never asked about. */
-    private val otherFaithCategories = setOf("islam", "judaism", "buddhism", "hinduism")
-
-    private val religionParentCategories = setOf("religion & spirituality", "religion and spirituality", "religion")
-
-    /** Words a Christian show uses about itself. Two different ones are needed, one of them from [coreTerms]. */
-    private val christianTerms = Regex(
-        """\b(christians?|christianity|church|churches|pastors?|sermons?|gospel|jesus|christ|bible|biblical|scripture|baptist|presbyterian|methodist|lutheran|anglican|catholic|evangelical|pentecostal|calvary\s+chapel|assemblies\s+of\s+god)\b""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val SPACES = Regex("\\s+")
-    private val coreTerms = setOf("christian", "christians", "christianity", "jesus", "christ", "sermon", "sermons", "pastor", "pastors", "gospel",
-        "baptist", "presbyterian", "methodist", "lutheran", "anglican", "catholic", "evangelical", "pentecostal", "calvary chapel", "assemblies of god")
-
-    /** Shows about religion from outside it, or about other faiths, that use the same words. */
-    private val notChristianTerms = Regex(
-        """\b(atheists?|atheism|secular|skeptics?|sceptics?|humanists?|freethought|ex-?evangelicals?|exvangelicals?|deconstruct\w*|deconversion|jewish|judaism|rabbis?|torah|talmud|hebrew\s+bible|muslims?|islam|islamic|quran|koran|buddhis[mt]|dharma|hindu\w*|pagan\w*|wicca\w*|witchcraft)\b""",
-        RegexOption.IGNORE_CASE,
-    )
-
-    /**
-     * Whether a show looks Christian, from its own categories and words. Only a suggestion: following such a show asks
-     * the listener first, and nothing changes without their yes. Apple's Christianity category is enough; under the
-     * plain Religion category the show's title, author and description need two different Christian words, one of them
-     * plainly Christian (Jesus, sermon, pastor, a denomination…), and none of the words a show about atheism or another faith uses.
-     */
-    fun isChristianFeed(categories: List<String>, title: String, author: String, summary: String): Boolean {
-        val normalized = categories.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
-        if (normalized.isEmpty()) return false
-        if (normalized.any { it in otherFaithCategories }) return false
-        if ("christianity" in normalized) return true
-        // Apple's Spirituality on its own: meditation, wellness, the broadly spiritual.
-        if ("spirituality" in normalized || normalized.none { it in religionParentCategories }) return false
-        val text = Html.plain("$title $author $summary")
-        if (notChristianTerms.containsMatchIn(text)) return false
-        val found = christianTerms.findAll(text).map { it.value.lowercase(Locale.ROOT).replace(SPACES, " ") }.toSet()
-        return found.size >= 2 && found.any { it in coreTerms }
     }
 
     /**
