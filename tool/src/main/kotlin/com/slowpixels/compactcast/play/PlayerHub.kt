@@ -111,6 +111,8 @@ class PlayerHub : Engine.Events {
 
     val isPlaying get() = engine.isPlaying
     val playWhenReady get() = engine.playWhenReady
+    /** A Light player handle is already attached (a screen's), so Light Car needn't attach a headless one. */
+    val hasAudio get() = holder.hasHandle
     /** Where playback is now, in seconds of the recording (falls back to restored position before a stream is opened). */
     fun position() = if (engine.source == null) ui.value.position else engine.position()
 

@@ -53,6 +53,9 @@ class Holder(private val scope: CoroutineScope, private val dir: File) {
     /** Connecting via [LightAudioPlayer.awaitReady]; kept off [player] until ready so a refusal can't crash callers. */
     private var pendingPlayer: LightAudioPlayer? = null
     private var owner: Any? = null
+
+    /** Some Light player handle is attached or connecting (a screen's, or the headless one for Light Car). */
+    val hasHandle get() = player != null || pendingPlayer != null
     private var watching: Job? = null
     private var loadJob: Job? = null
     private var loadGen = 0

@@ -3,6 +3,7 @@ package com.slowpixels.compactcast
 import com.slowpixels.compactcast.ui.Opmls
 import com.thelightphone.sdk.EntryPoint
 import com.thelightphone.sdk.LightEntryPoint
+import com.thelightphone.sdk.car.LightCarAppRegistry
 import com.thelightphone.toolmanager.ClientLeafNode
 import com.thelightphone.toolmanager.ClientToolManifest
 import com.thelightphone.toolmanager.FileBrowserSpec
@@ -14,6 +15,8 @@ import com.thelightphone.toolmanager.FileBrowserSpec
  */
 @EntryPoint
 object ToolEntryPoint : LightEntryPoint {
+    init { LightCarAppRegistry.register(CompactCastCarApp) }
+
     override fun getToolManagerManifest() = ClientToolManifest(
         title = "CompactCast",
         roots = listOf(

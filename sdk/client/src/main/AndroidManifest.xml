@@ -29,4 +29,12 @@
              in the Gradle plugin (plugin/src/main/kotlin/com/thelightphone/plugin/)
              for the ones added at build time based on the tool's declared capabilities. -->
     </application>
+    <!-- Lets Light Car discover installed tools that implement the Light Car
+         app protocol (a bound service with this action). -->
+    <queries>
+        <intent>
+            <action android:name="dev.jbrio.lightcar.action.APP" />
+        </intent>
+        <package android:name="dev.jbrio.lightcar" />
+    </queries>
 </manifest>
