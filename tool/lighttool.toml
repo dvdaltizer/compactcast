@@ -9,7 +9,9 @@ permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK
 # cleartext-http: some podcasts still publish their feed or their audio at a plain http:// address, or redirect to
 # one (older hosts, some broadcasters), and Android refuses those by default. Nothing of the listener's goes over it:
 # only a show's public feed, audio, chapters and transcript are fetched.
-capabilities = ["detached-audio", "tool-manager-provider", "cleartext-http"]
+# light-car: appears as a media app on Light Car's projected Android Auto screen (now playing, transport, My Feed).
+capabilities = ["detached-audio", "tool-manager-provider", "cleartext-http", "light-car"]
+lightCarKind = "MEDIA"
 # for the LightOS emulator, use the line below and build with -DlightSdk.allowAltServerPackage=true
 # serverPackage = "com.thelightphone.sdk.emulator"
 serverPackage = "com.lightos"
